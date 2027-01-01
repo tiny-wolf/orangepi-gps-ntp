@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ STATIC = os.path.join(BASE, 'static')
 AP_CONF = '/etc/create_ap.conf'
 TZ_MODE_FILE = os.path.join(BASE, 'tz_mode')
 TZ_CACHE_FILE = os.path.join(BASE, 'tz_cache.json')
+GEO_CACHE_FILE = os.path.join(BASE, 'geo_cache.json')
 
 
 def read_file(path, default=''):
@@ -131,6 +133,65 @@ def tz_from_coords(lat, lon):
         if best is None or d < best[0]:
             best = (d, tz)
     return best[1] if best else None
+
+
+_GEO_INFLIGHT = [False]
+
+
+def _geo_load():
+    try:
+        return json.loads(read_file(GEO_CACHE_FILE, '{}') or '{}')
+    except ValueError:
+        return {}
+
+
+def _geo_worker(lat, lon, key):
+    name = ''
+    try:
+        rc, out, _ = run(['curl', '-sS', '-m', '6',
+                          f'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage=zh'],
+                         timeout=9)
+        if rc == 0 and out:
+            j = json.loads(out)
+            parts = []
+            for k in ('countryName', 'principalSubdivision', 'city', 'locality'):
+                v = (j.get(k) or '').strip()
+                if v and v not in parts:
+                    parts.append(v)
+            name = ' · '.join(parts)
+    except Exception:
+        name = ''
+    if not name:
+        try:
+            rc, out, _ = run(['curl', '-sS', '-m', '6', '-A', 'orangepi-gps-ntp/1.0',
+                              f'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=zh-CN&lat={lat}&lon={lon}'],
+                             timeout=9)
+            if rc == 0 and out:
+                name = (json.loads(out).get('display_name') or '').strip()
+        except Exception:
+            name = ''
+    if name:
+        cache = _geo_load()
+        cache[key] = {'name': name, 'ts': time.time()}
+        try:
+            with open(GEO_CACHE_FILE, 'w') as f:
+                json.dump(cache, f, ensure_ascii=False)
+        except OSError:
+            pass
+    _GEO_INFLIGHT[0] = False
+
+
+def geo_place(lat, lon):
+    if lat is None or lon is None:
+        return ''
+    key = f'{lat:.3f},{lon:.3f}'
+    cache = _geo_load()
+    ent = cache.get(key)
+    now = time.time()
+    if ((not ent) or now - ent.get('ts', 0) > 7200) and not _GEO_INFLIGHT[0]:
+        _GEO_INFLIGHT[0] = True
+        threading.Thread(target=_geo_worker, args=(lat, lon, key), daemon=True).start()
+    return ent.get('name', '') if ent else ''
 
 
 def get_tz_mode():
@@ -298,6 +359,7 @@ def gps_info():
         info['speed'] = tpv.get('speed')
         info['track'] = tpv.get('track')
         info['fix'] = (tpv.get('mode') or 0) >= 2
+        info['place'] = geo_place(info.get('lat'), info.get('lon')) if info['fix'] else ''
     return info
 
 
@@ -496,7 +558,7 @@ def phy_channels():
                 if band == '2.4' and 1 <= ch <= 13:
                     chans[band].append(ch)
                 elif band == '5' and ch in (149, 153, 157, 161, 165):
-                    pass
+                    chans[band].append(ch)
     for b in chans:
         chans[b] = sorted(set(chans[b]))
     return chans
@@ -544,7 +606,6 @@ def ap_info():
         lease = int(conf.get('DHCP_LEASE', '24h').rstrip('h'))
     except ValueError:
         lease = 24
-    chans = {'2.4': chans['2.4']}
     return {
         'config': {
             'ssid': conf.get('SSID', 'OrangePi-NTP'),
@@ -574,10 +635,8 @@ def save_ap_settings(p):
     if not 8 <= len(pw) <= 63:
         errs.append('WiFi 密码需要 8~63 位（WPA2 要求）')
     band = str(p.get('band', '2.4'))
-    if band != '2.4':
-        errs.append('本机 WiFi 驱动实测仅支持 2.4GHz 热点（5GHz 热点无法被手机搜到）')
     chans = phy_channels()
-    if '2.4' not in chans or not chans['2.4']:
+    if band not in chans or not chans[band]:
         errs.append('不支持的频段')
     try:
         channel = int(p.get('channel'))
@@ -611,6 +670,9 @@ def save_ap_settings(p):
         errs.append('租期需在 1~720 小时之间')
     if errs:
         return {'ok': False, 'error': '；'.join(errs)}
+    old_conf = parse_ap_conf()
+    wifi_if = old_conf.get('WIFI_IFACE', 'wlan0')
+    inet_if = old_conf.get('INTERNET_IFACE', 'eth0')
     ht = 1 if band == '5' else 0
     ac = 1 if band == '5' else 0
     vht = '[RXLDPC][SHORT-GI-80][MAX-A-MPDU-LEN-EXP3]' if band == '5' else ''
@@ -638,8 +700,8 @@ def save_ap_settings(p):
         'NEW_MACADDR=',
         'DAEMONIZE=0',
         'NO_HAVEGED=0',
-        'WIFI_IFACE=wlan0',
-        'INTERNET_IFACE=eth0',
+        f'WIFI_IFACE={wifi_if}',
+        f'INTERNET_IFACE={inet_if}',
         f'SSID={ssid}',
         f'PASSPHRASE={pw}',
         'USE_PSK=0',

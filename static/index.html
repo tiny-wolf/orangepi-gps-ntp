@@ -118,7 +118,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   <section class="card wide">
     <h2>WiFi 热点设置</h2>
     <div class="apstatus" id="ap-status">加载中…</div>
-    <div class="hint">说明：本机 WiFi 芯片（Unisoc）虽然支持双频，但实测 5GHz 热点无法被手机/电脑搜到（驱动限制），所以只提供 2.4GHz 热点；同一时间只能开一个热点。</div>
+    <div class="hint">WiFi 支持 2.4GHz 与 5GHz 两个频段（5GHz 使用非 DFS 信道 149~165）；单射频芯片同一时间只能开一个频段的热点，切换频段会重启热点几秒。</div>
     <form class="apform" id="apform" autocomplete="off">
       <label class="field">WiFi 名称（SSID）
         <input id="f-ssid" maxlength="32" required>
@@ -386,6 +386,7 @@ function render(d){
     : '--';
   $('gps-rows').innerHTML = [
     row('位置', esc(pos)),
+    row('位置描述', esc(gps.place || (gps.fix ? '正在解析地名…' : '--'))),
     row('海拔', gps.alt != null ? esc(Number(gps.alt).toFixed(1)) + ' 米' : '--'),
     row('移动速度', gps.speed != null ? esc(Number(gps.speed).toFixed(2)) + ' 米/秒' : '--'),
     row('定位时间', esc(fmtGpsTime(gps.time))),
@@ -534,7 +535,7 @@ $('f-band').addEventListener('change', () => {
   if (apCfg && apCfg.band !== $('f-band').value) {
     /* 保留用户 IP 设置，只更新时间提示 */
   }
-  $('ap-note').textContent = '本机驱动仅支持 2.4GHz 热点';
+  $('ap-note').textContent = '切换频段/信道会重启热点几秒';
 });
 ['f-ssid','f-pass','f-channel','f-gw','f-ds','f-de','f-lease'].forEach(id =>
   $(id).addEventListener('input', () => { apDirty = true; }));
