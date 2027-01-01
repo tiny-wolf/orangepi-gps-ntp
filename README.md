@@ -118,3 +118,10 @@ Armbian 的 gpsd 3.25 启动后会探测并把 ATGM336H（u-blox 协议兼容）
 1. gpsd 加 `-p`（passive，不自动改配接收机）：`GPSD_OPTIONS="-n -p"`
 2. 恢复模块 NMEA 输出（UBX-CFG-MSG 把 F0 00/01/02/03/04/05/07/0A 各端口 rate 设为 1，UBX NAV msgs 设 0）；断电重启模块也可恢复默认 NMEA
 3. gpsd 的 SKY 快照会交替出现空列表，webui 取卫星数最多的那份
+
+## 登录与账户（2027-01-01 增加）
+
+- Web 面板需要登录：默认用户名/密码 **admin / admin**（首次启动自动生成 `/opt/ntpbox/auth.json`，PBKDF2-SHA256 加盐存储；会话 Cookie `ntpbox_auth` 由 `/opt/ntpbox/secret.key` HMAC 签名，30 天有效）。
+- 登录页可勾选「记住密码」（存入浏览器 localStorage，下次自动登录）。
+- 页面「维护操作」卡片可「修改登录账户/密码」（需当前密码）；修改后旧会话全部失效，需重新登录。
+- 所有 `/api/*`（除登录/登出/me）未登录返回 401。

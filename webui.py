@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 import glob
+import hashlib
+import hmac
 import ipaddress
 import json
 import math
 import os
 import re
+import secrets
 import socket
 import subprocess
 import threading
@@ -21,6 +24,10 @@ AP_CONF = '/etc/create_ap.conf'
 TZ_MODE_FILE = os.path.join(BASE, 'tz_mode')
 TZ_CACHE_FILE = os.path.join(BASE, 'tz_cache.json')
 GEO_CACHE_FILE = os.path.join(BASE, 'geo_cache.json')
+AUTH_FILE = os.path.join(BASE, 'auth.json')
+KEY_FILE = os.path.join(BASE, 'secret.key')
+COOKIE_NAME = 'ntpbox_auth'
+SESSION_DAYS = 30
 
 
 def read_file(path, default=''):
@@ -237,6 +244,79 @@ def current_tz():
         return tz
     rc, out, _ = run(['timedatectl', 'show', '-p', 'Timezone', '--value'])
     return out.strip() or 'UTC'
+
+
+def _hash_pw(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 120000).hex()
+    return salt, h
+
+
+def save_auth(a):
+    tmp = AUTH_FILE + '.new'
+    with open(tmp, 'w') as f:
+        json.dump(a, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, AUTH_FILE)
+
+
+def load_auth():
+    try:
+        a = json.loads(read_file(AUTH_FILE, '') or '')
+        if a.get('username') and a.get('salt') and a.get('hash'):
+            return a
+    except ValueError:
+        pass
+    a = {'username': 'admin'}
+    a['salt'], a['hash'] = _hash_pw('admin')
+    save_auth(a)
+    return a
+
+
+def check_credentials(username, password):
+    a = load_auth()
+    _, h = _hash_pw(password, a['salt'])
+    return username == a['username'] and hmac.compare_digest(h, a['hash'])
+
+
+def _secret():
+    key = read_file(KEY_FILE)
+    if not key:
+        key = secrets.token_hex(32)
+        with open(KEY_FILE, 'w') as f:
+            f.write(key)
+        os.chmod(KEY_FILE, 0o600)
+    return key
+
+
+def _rotate_secret():
+    key = secrets.token_hex(32)
+    with open(KEY_FILE, 'w') as f:
+        f.write(key)
+    os.chmod(KEY_FILE, 0o600)
+
+
+def make_token(username):
+    exp = int(time.time()) + SESSION_DAYS * 86400
+    payload = f'{username}|{exp}'
+    sig = hmac.new(_secret().encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+    return f'{payload}|{sig}'
+
+
+def verify_token(token):
+    try:
+        username, exp, sig = token.split('|')
+        exp = int(exp)
+    except Exception:
+        return None
+    if exp < time.time():
+        return None
+    want = hmac.new(_secret().encode(), f'{username}|{exp}'.encode(), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(sig, want):
+        return None
+    if username != load_auth()['username']:
+        return None
+    return username
 
 
 def system_info():
@@ -775,16 +855,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, code, body, ctype='application/json; charset=utf-8'):
+    def _send(self, code, body, ctype='application/json; charset=utf-8', extra=None):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code=200):
-        self._send(code, json.dumps(obj).encode())
+    def _json(self, obj, code=200, extra=None):
+        self._send(code, json.dumps(obj).encode(), extra=extra)
+
+    def _cookie_token(self):
+        for part in (self.headers.get('Cookie') or '').split(';'):
+            if '=' in part:
+                k, v = part.split('=', 1)
+                if k.strip() == COOKIE_NAME:
+                    return v.strip()
+        return ''
+
+    def _auth_user(self):
+        tok = self._cookie_token()
+        return verify_token(tok) if tok else None
+
+    def _unauth(self):
+        self._json({'ok': False, 'error': '未登录或登录已过期', 'auth': False}, 401)
 
     def do_GET(self):
         if self.path in ('/', '/index.html'):
@@ -795,12 +892,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self._send(200, body, 'text/html; charset=utf-8')
-        elif self.path.startswith('/api/status'):
-            self._json(status())
-        elif self.path.startswith('/api/timezones'):
-            self._json(ZONES)
-        elif self.path.startswith('/api/ap'):
-            self._json(ap_info())
+        elif self.path.startswith('/api/me'):
+            u = self._auth_user()
+            self._json({'authenticated': bool(u), 'username': u or ''})
+        elif self.path.startswith('/api/'):
+            if not self._auth_user():
+                self._unauth()
+                return
+            if self.path.startswith('/api/status'):
+                self._json(status())
+            elif self.path.startswith('/api/timezones'):
+                self._json(ZONES)
+            elif self.path.startswith('/api/ap'):
+                self._json(ap_info())
+            else:
+                self.send_error(404)
         else:
             self.send_error(404)
 
@@ -810,6 +916,48 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(ln) or b'{}')
         except Exception:
             self._json({'ok': False, 'error': '请求格式错误'}, 400)
+            return
+        if self.path.startswith('/api/login'):
+            user = str(req.get('username', ''))
+            pw = str(req.get('password', ''))
+            if check_credentials(user, pw):
+                tok = make_token(user)
+                cookie = f'{COOKIE_NAME}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_DAYS * 86400}'
+                self._json({'ok': True, 'username': user}, extra={'Set-Cookie': cookie})
+            else:
+                time.sleep(0.5)
+                self._json({'ok': False, 'error': '用户名或密码错误'}, 401)
+            return
+        if self.path.startswith('/api/logout'):
+            cookie = f'{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'
+            self._json({'ok': True}, extra={'Set-Cookie': cookie})
+            return
+        if not self.path.startswith('/api/'):
+            self.send_error(404)
+            return
+        auth_user = self._auth_user()
+        if not auth_user:
+            self._unauth()
+            return
+        if self.path.startswith('/api/account'):
+            cur = str(req.get('current_password', ''))
+            if not check_credentials(auth_user, cur):
+                self._json({'ok': False, 'error': '当前密码不正确'})
+                return
+            new_user = str(req.get('username', '')).strip()
+            new_pw = str(req.get('new_password', ''))
+            if not 1 <= len(new_user) <= 32 or '|' in new_user or '\n' in new_user:
+                self._json({'ok': False, 'error': '用户名需 1~32 个字符且不能包含 | 或换行'})
+                return
+            if not 4 <= len(new_pw) <= 64:
+                self._json({'ok': False, 'error': '新密码需 4~64 位'})
+                return
+            a = load_auth()
+            a['username'] = new_user
+            a['salt'], a['hash'] = _hash_pw(new_pw)
+            save_auth(a)
+            _rotate_secret()
+            self._json({'ok': True, 'message': '账户已更新，请重新登录'})
             return
         if self.path.startswith('/api/ap_settings'):
             self._json(save_ap_settings(req))
@@ -850,4 +998,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
+    load_auth()
     ThreadingHTTPServer(('0.0.0.0', 80), Handler).serve_forever()

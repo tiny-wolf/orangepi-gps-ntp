@@ -61,11 +61,39 @@ button:disabled{opacity:.5}
 .msg{margin-top:8px;font-size:13px;min-height:18px;color:#9aa7b4;overflow-wrap:anywhere}
 .msg.ok{color:#6fdc8c}.msg.bad{color:#ff9c9c}
 .svc{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hidden{display:none !important}
+.login{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:100;padding:16px}
+.login-card{width:min(92vw,360px);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 20px}
+.login-card h1{font-size:18px;margin:0 0 4px;color:var(--text)}
+.login-card .field{margin-top:12px}
+.login-card .field label{font-size:12.5px;color:#9aa7b4}
+.login-card button{width:100%;margin-top:14px;padding:10px 14px;font-size:15px}
+.remember{display:flex;align-items:center;gap:6px;font-size:13px;color:#9aa7b4;margin-top:10px;user-select:none}
+.remember input{width:auto}
+.account-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.account-line button{padding:3px 10px;font-size:12px}
 footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
 </style>
 </head>
 <body>
-<div class="wrap">
+<div id="login" class="login hidden">
+  <div class="login-card">
+    <h1>OrangePi GPS 授时服务器</h1>
+    <div class="sub">请登录后访问管理面板</div>
+    <div class="field">
+      <label for="lg-user">用户名</label>
+      <input id="lg-user" autocomplete="username" value="admin" autocapitalize="off" autocorrect="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="lg-pass">密码</label>
+      <input id="lg-pass" type="password" autocomplete="current-password">
+    </div>
+    <label class="remember"><input type="checkbox" id="lg-remember"> 记住密码</label>
+    <button id="lg-btn">登录</button>
+    <div class="msg" id="lg-msg"></div>
+  </div>
+</div>
+<div class="wrap hidden" id="main">
 <header>
   <div style="min-width:0;flex:1 1 300px">
     <h1 id="title">OrangePi GPS 授时服务器</h1>
@@ -180,6 +208,10 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   <section class="card">
     <h2>维护操作</h2>
     <div class="svc" id="svc-pills"></div>
+    <div class="rows" style="margin-top:8px">
+      <div class="k">登录账户</div>
+      <div class="v"><span class="account-line"><span id="acc-user">--</span><button class="ghost" type="button" onclick="doLogout()">退出登录</button></span></div>
+    </div>
     <div class="btnrow">
       <button class="ghost" onclick="act('sync_rtc')">把系统时间写入 RTC 芯片</button>
       <button class="ghost" onclick="act('restart_gpsd')">重启 GPS 服务</button>
@@ -187,6 +219,27 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
       <button class="ghost" onclick="act('restart_ap')">重启 WiFi 热点</button>
     </div>
     <div class="msg" id="msg"></div>
+    <details>
+      <summary>修改登录账户/密码</summary>
+      <form class="apform" id="accform" autocomplete="off">
+        <label class="field">当前密码
+          <input id="acc-cur" type="password" required>
+        </label>
+        <label class="field">新用户名
+          <input id="acc-user-in" maxlength="32" required>
+        </label>
+        <label class="field">新密码（4~64 位）
+          <input id="acc-new" type="password" required>
+        </label>
+        <label class="field">确认新密码
+          <input id="acc-new2" type="password" required>
+        </label>
+        <div class="field full">
+          <div class="btnrow" style="margin-top:0"><button type="submit" id="acc-save">保存账户</button></div>
+        </div>
+      </form>
+      <div class="msg" id="accmsg"></div>
+    </details>
   </section>
 </div>
 <footer>OrangePi Zero 3 · GPS + PPS 授时 · 页面每秒自动刷新</footer>
@@ -529,6 +582,7 @@ async function refreshAp(){
   _apBusy = true;
   try {
     const r = await fetch('/api/ap', {cache: 'no-store'});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); return; }
     if (!r.ok) return;
     const info = await r.json();
     apChannels = info.channels || apChannels;
@@ -570,6 +624,7 @@ $('apform').addEventListener('submit', async ev => {
   };
   try {
     const r = await fetch('/api/ap_settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); btn.disabled = false; return; }
     const j = await r.json();
     if (j.ok) {
       $('apmsg').className = 'msg ok';
@@ -622,6 +677,7 @@ $('tzb').addEventListener('click', async () => {
   $('tzmsg').textContent = '设置中…';
   try {
     const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'set_timezone', tz})});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); $('tzb').disabled = false; return; }
     const j = await r.json();
     $('tzmsg').className = 'msg ' + (j.ok ? 'ok' : 'bad');
     $('tzmsg').textContent = j.ok ? ('✔ ' + (j.message || '已设置')) : ('✘ ' + (j.message || j.error || '失败'));
@@ -641,6 +697,7 @@ async function act(name){
   $('msg').textContent = '执行中…';
   try {
     const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: name})});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); btns.forEach(b => b.disabled = false); return; }
     const j = await r.json();
     $('msg').className = 'msg ' + (j.ok ? 'ok' : 'bad');
     $('msg').textContent = (j.ok ? '✔ 成功' : '✘ 失败') + (j.output ? '：' + j.output : '');
@@ -658,6 +715,7 @@ async function refresh(){
   _refBusy = true;
   try {
     const r = await fetch('/api/status', {cache: 'no-store'});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); return; }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     render(await r.json());
   } catch (e) {
@@ -667,11 +725,118 @@ async function refresh(){
   }
 }
 
-loadZones();
-refreshAp();
-refresh();
-setInterval(refresh, 1000);
-setInterval(refreshAp, 1000);
+/* ---------- 登录 / 账户 ---------- */
+function showLogin(msg){
+  $('login').classList.remove('hidden');
+  $('main').classList.add('hidden');
+  if (msg) $('lg-msg').textContent = msg;
+}
+function showMain(){
+  $('login').classList.add('hidden');
+  $('main').classList.remove('hidden');
+  if (!$('acc-user-in').value) $('acc-user-in').value = curUser || 'admin';
+  $('acc-user').textContent = curUser || '--';
+}
+let curUser = '';
+let appStarted = false;
+function startApp(){
+  if (appStarted) return;
+  appStarted = true;
+  loadZones();
+  refreshAp();
+  refresh();
+  setInterval(refresh, 1000);
+  setInterval(refreshAp, 1000);
+}
+async function doLogin(){
+  const u = $('lg-user').value.trim(), p = $('lg-pass').value;
+  $('lg-msg').textContent = '登录中…';
+  try {
+    const r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username: u, password: p})});
+    const j = await r.json();
+    if (j.ok) {
+      curUser = j.username || u;
+      if ($('lg-remember').checked) localStorage.setItem('ntpbox_cred', JSON.stringify({u, p}));
+      else localStorage.removeItem('ntpbox_cred');
+      $('lg-msg').textContent = '';
+      $('lg-pass').value = '';
+      showMain();
+      startApp();
+      refresh(); refreshAp();
+    } else {
+      $('lg-msg').textContent = j.error || '用户名或密码错误';
+    }
+  } catch (e) {
+    $('lg-msg').textContent = '登录失败: ' + e.message;
+  }
+}
+async function doLogout(){
+  try { await fetch('/api/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); } catch (e) {}
+  appStarted = false;
+  $('lg-pass').value = '';
+  showLogin('已退出登录');
+}
+$('lg-btn').addEventListener('click', doLogin);
+$('lg-pass').addEventListener('keydown', ev => { if (ev.key === 'Enter') doLogin(); });
+$('lg-user').addEventListener('keydown', ev => { if (ev.key === 'Enter') doLogin(); });
+function loadSavedCred(){
+  try {
+    const c = JSON.parse(localStorage.getItem('ntpbox_cred') || 'null');
+    if (c && c.u) {
+      $('lg-user').value = c.u;
+      $('lg-pass').value = c.p || '';
+      $('lg-remember').checked = true;
+      return c;
+    }
+  } catch (e) {}
+  return null;
+}
+$('accform').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const cur = $('acc-cur').value, nu = $('acc-user-in').value.trim();
+  const n1 = $('acc-new').value, n2 = $('acc-new2').value;
+  const m = $('accmsg');
+  if (n1 !== n2) { m.className = 'msg bad'; m.textContent = '两次输入的新密码不一致'; return; }
+  m.className = 'msg'; m.textContent = '保存中…';
+  try {
+    const r = await fetch('/api/account', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({current_password: cur, username: nu, new_password: n1})});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); return; }
+    const j = await r.json();
+    if (j.ok) {
+      localStorage.removeItem('ntpbox_cred');
+      m.className = 'msg ok'; m.textContent = '✔ ' + (j.message || '账户已更新');
+      $('acc-cur').value = ''; $('acc-new').value = ''; $('acc-new2').value = '';
+      $('lg-user').value = nu; $('lg-pass').value = '';
+      $('lg-remember').checked = false;
+      appStarted = false;
+      setTimeout(() => showLogin('账户已修改，请用新账户重新登录'), 600);
+    } else {
+      m.className = 'msg bad'; m.textContent = '✘ ' + (j.error || '保存失败');
+    }
+  } catch (e) {
+    m.className = 'msg bad'; m.textContent = '✘ ' + e.message;
+  }
+});
+
+(async function init(){
+  const saved = loadSavedCred();
+  let who = null;
+  try {
+    const r = await fetch('/api/me', {cache: 'no-store'});
+    const j = await r.json();
+    if (j.authenticated) who = j.username;
+  } catch (e) {}
+  if (who) {
+    curUser = who;
+    showMain(); startApp();
+  } else if (saved && saved.p) {
+    curUser = saved.u;
+    showLogin('');
+    doLogin();
+  } else {
+    showLogin('');
+  }
+})();
 </script>
 </body>
 </html>
