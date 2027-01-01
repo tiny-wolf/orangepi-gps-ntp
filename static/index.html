@@ -79,6 +79,15 @@ button:disabled{opacity:.5}
 .termin{display:flex;align-items:center;gap:6px;background:#0a0f15;border:1px solid #2b3a4d;border-radius:8px;padding:6px 10px}
 .terminput{flex:1;background:transparent;border:0;color:var(--text);font:12.5px ui-monospace,Consolas,"Courier New",monospace;padding:4px 2px;outline:none;min-width:0}
 .ps1{color:#6fdc8c;font:12.5px ui-monospace,Consolas,"Courier New",monospace;white-space:nowrap}
+.ntp-group{margin-top:8px}
+.ntp-group h3{font-size:12px;margin:0 0 4px;color:var(--muted);font-weight:600}
+.ntp-item{display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;background:#0e151d;border:1px solid #1f2b39;margin-bottom:4px;font-size:12.5px;cursor:pointer;flex-wrap:wrap}
+.ntp-item:hover{border-color:#2b3a4d}
+.ntp-item input{width:auto;margin:0;flex:none}
+.ntp-item .nhost{color:var(--muted);font-size:11.5px;font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.ntp-item .rtt{margin-left:auto;white-space:nowrap;font-size:12px}
+.ntp-item .rtt.ok{color:#6fdc8c}.ntp-item .rtt.bad{color:#ff9c9c}.ntp-item .rtt.na{color:var(--muted)}
+.ntp-item.sel{border-color:#1f7a43;background:#112a1c}
 footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
 </style>
 </head>
@@ -203,6 +212,23 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
           <tbody id="cli-body"></tbody>
         </table>
       </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>网络 NTP 源</h2>
+    <div class="big" id="ntpsrc-big">--</div>
+    <div class="rows" id="ntpsrc-rows"></div>
+    <details>
+      <summary>选择 / 测速 NTP 服务器</summary>
+      <div class="btnrow" style="margin-top:8px">
+        <button type="button" id="ntpsrc-auto" class="ghost">自动（选最低延迟）</button>
+        <button type="button" id="ntpsrc-save">应用手动选择</button>
+        <button type="button" id="ntpsrc-measure" class="ghost">重新测速全部</button>
+      </div>
+      <div class="hint" style="margin-top:6px">点击服务器会测量延迟并勾选；勾选一个或多个后点「应用手动选择」。默认自动模式会选延迟最低的服务器（PPS 正常时仍然优先用 GPS 秒脉冲，网络源仅作备用）。</div>
+      <div id="ntpsrc-list"></div>
+      <div class="msg" id="ntpsrc-msg"></div>
     </details>
   </section>
 
@@ -757,6 +783,103 @@ async function refresh(){
   }
 }
 
+/* ---------- 网络 NTP 源 ---------- */
+let ntpState = null, ntpSel = [], ntpEditing = false, ntpBusy = false;
+function renderNtp(d){
+  ntpState = d;
+  if (!ntpEditing) ntpSel = [...(d.selected || [])];
+  const selSet = new Set(ntpSel);
+  const selNow = d.selected || [];
+  if (d.mode === 'auto' && selNow.length) {
+    const h = selNow[0];
+    const s = (d.servers || []).find(x => x.host === h);
+    const r = s && s.rtt_ms != null ? ` · ${s.rtt_ms.toFixed(1)} ms` : '';
+    $('ntpsrc-big').innerHTML = `<span class="ok">自动（最低延迟）</span> <small>${esc(h)}${esc(r)}</small>`;
+  } else if (selNow.length) {
+    $('ntpsrc-big').innerHTML = `<span class="ok">手动选择</span> <small>${esc(selNow.join('、'))}</small>`;
+  } else {
+    $('ntpsrc-big').textContent = '--';
+  }
+  const upd = d.updated ? new Date(d.updated * 1000).toLocaleString('zh-CN', {hour12: false}) : '--';
+  $('ntpsrc-rows').innerHTML = [
+    row('当前模式', esc(d.mode === 'auto' ? '自动（最低延迟）' : (ntpEditing ? '手动（编辑中，未应用）' : '手动选择'))),
+    row('生效服务器', esc(selNow.join('、') || '--')),
+    row('最近测速', esc(upd)),
+  ].join('');
+  const groups = {};
+  (d.servers || []).forEach(s => { (groups[s.region] = groups[s.region] || []).push(s); });
+  let html = '';
+  Object.keys(groups).forEach(reg => {
+    html += `<div class="ntp-group"><h3>${esc(reg)}</h3>`;
+    groups[reg].forEach(s => {
+      const on = selSet.has(s.host);
+      let rtxt = '未测', rcls = 'na';
+      if (s.rtt_ms != null) { rtxt = s.rtt_ms.toFixed(1) + ' ms'; rcls = s.ok ? (s.rtt_ms < 150 ? 'ok' : 'bad') : 'bad'; }
+      else if (s.error) { rtxt = '失败'; rcls = 'bad'; }
+      html += `<label class="ntp-item ${on ? 'sel' : ''}" data-host="${esc(s.host)}"><input type="checkbox" ${on ? 'checked' : ''} onchange="ntpToggle('${esc(s.host)}')"><span class="nm">${esc(s.name)}</span> <span class="nhost">${esc(s.host)}</span><span class="rtt ${rcls}">${esc(rtxt)}</span></label>`;
+    });
+    html += '</div>';
+  });
+  $('ntpsrc-list').innerHTML = html;
+}
+function ntpMsg(text, cls){ const m = $('ntpsrc-msg'); m.className = 'msg ' + (cls || ''); m.textContent = text || ''; }
+async function ntpToggle(host){
+  if (!ntpEditing) { ntpEditing = true; ntpSel = [...((ntpState && ntpState.selected) || [])]; }
+  const i = ntpSel.indexOf(host);
+  if (i >= 0) ntpSel.splice(i, 1); else ntpSel.push(host);
+  renderNtp(ntpState);
+  ntpMsg('正在测量 ' + host + ' 延迟…');
+  try {
+    const r = await fetch('/api/ntp_measure', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({hosts: [host]})});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); return; }
+    const d = await r.json();
+    if (d.servers) { ntpState = d; renderNtp(d); }
+    const res = (d.results || {})[host];
+    if (res && res.ok) ntpMsg(`✔ ${host}：延迟 ${res.rtt_ms} ms，偏差 ${res.offset_ms} ms`, 'ok');
+    else ntpMsg(`✘ ${host}：${(res && res.error) || '测速失败'}`, 'bad');
+  } catch (e) { ntpMsg('测速失败: ' + e.message, 'bad'); }
+}
+async function ntpAction(kind){
+  if (ntpBusy) return;
+  ntpBusy = true;
+  const btns = ['ntpsrc-auto', 'ntpsrc-save', 'ntpsrc-measure'].map(id => $(id));
+  btns.forEach(b => b.disabled = true);
+  try {
+    let url = '/api/ntp_select', body = {};
+    if (kind === 'auto') { body = {mode: 'auto'}; ntpMsg('正在测量全部服务器并选择最低延迟…'); }
+    else if (kind === 'measure') { url = '/api/ntp_measure'; ntpMsg('正在测量全部服务器延迟…'); }
+    else {
+      if (!ntpSel.length) { ntpMsg('请先勾选至少一个服务器', 'bad'); ntpBusy = false; btns.forEach(b => b.disabled = false); return; }
+      body = {mode: 'manual', hosts: ntpSel}; ntpMsg('正在应用…');
+    }
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); btns.forEach(b => b.disabled = false); ntpBusy = false; return; }
+    const d = await r.json();
+    if (kind === 'measure') {
+      if (d.servers) { ntpState = d; renderNtp(d); }
+      ntpMsg('✔ 测速完成', 'ok');
+    } else if (d.ok) {
+      ntpEditing = false; ntpState = d; renderNtp(d);
+      ntpMsg('✔ ' + (d.message || '已应用'), 'ok');
+    } else {
+      ntpMsg('✘ ' + (d.error || '失败'), 'bad');
+      if (d.state) { ntpState = d.state; }
+    }
+  } catch (e) { ntpMsg('✘ ' + e.message, 'bad'); }
+  btns.forEach(b => b.disabled = false); ntpBusy = false;
+}
+async function loadNtpSources(){
+  try {
+    const r = await fetch('/api/ntp_sources', {cache: 'no-store'});
+    if (!r.ok) return;
+    ntpEditing = false;
+    renderNtp(await r.json());
+  } catch (e) {}
+}
+$('ntpsrc-auto').addEventListener('click', () => ntpAction('auto'));
+$('ntpsrc-save').addEventListener('click', () => ntpAction('manual'));
+$('ntpsrc-measure').addEventListener('click', () => ntpAction('measure'));
+
 /* ---------- 登录 / 账户 ---------- */
 function showLogin(msg){
   $('login').classList.remove('hidden');
@@ -777,6 +900,7 @@ function startApp(){
   loadZones();
   refreshAp();
   refresh();
+  loadNtpSources();
   setInterval(refresh, 1000);
   setInterval(refreshAp, 1000);
 }

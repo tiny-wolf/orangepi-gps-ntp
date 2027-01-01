@@ -210,3 +210,12 @@ docs/                          README 截图
 - 方案 A：专用看门狗芯片（如 TPS3813、MAX6301、STM706、TPL5010），OrangePi 一个 GPIO 周期性输出脉冲接 WDI，WDO/RST 接板子 RESET 焊盘（或经 MOSFET 切断/重启 5V 供电）
 - 方案 B：外接小 MCU（ESP32/CH32 等），通过 UART 心跳或 GPIO 心跳判断主机状态，超时驱动继电器重启主机供电
 - 方案 C：外置 USB/网络看门狗继电器模块
+
+## 网络 NTP 源选择与测速
+
+Web 面板「网络 NTP 源」卡片内置 23 个常用公共 NTP 服务器（中国大陆 / 全球 Anycast / 亚太 / 欧美池，含阿里、腾讯、国家授时中心、上交大、Cloudflare、Google、Apple、Microsoft、NTP Pool 及各地区池）：
+- 打开页面自动测量各服务器延迟（UDP 123 并发查询，返回 RTT 与时间偏差），**默认自动选择延迟最低的服务器**并写入 `/etc/chrony/sources.d/network.sources`（`chronyc reload sources` 热生效）
+- 点击任一服务器会测量其延迟并勾选；勾选多个后点「应用手动选择」切换为手动模式（支持多选）
+- 支持「重新测速全部」；测速结果缓存在 `/opt/ntpbox/ntp_sources.json`
+- 网络源仅作为备用时间源：GPS PPS 锁定期间 chrony 仍以 PPS 为准（`refclock PPS prefer`）
+- 实测（2027-01-01）：阿里云 25~34 ms、NTP Pool 32 ms、腾讯 34 ms 为最低延迟；Google/Microsoft/国家授时中心等因网络原因不可达

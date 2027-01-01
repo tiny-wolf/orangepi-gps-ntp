@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import concurrent.futures
 import glob
 import hashlib
 import hmac
@@ -24,6 +25,34 @@ AP_CONF = '/etc/create_ap.conf'
 TZ_MODE_FILE = os.path.join(BASE, 'tz_mode')
 TZ_CACHE_FILE = os.path.join(BASE, 'tz_cache.json')
 GEO_CACHE_FILE = os.path.join(BASE, 'geo_cache.json')
+NTP_SOURCE_FILE = os.path.join(BASE, 'ntp_sources.json')
+SOURCES_DIR = '/etc/chrony/sources.d'
+NTP_SERVERS = [
+    ('ntp.aliyun.com', '阿里云 NTP', '中国大陆'),
+    ('ntp.tencent.com', '腾讯云 NTP', '中国大陆'),
+    ('ntp.ntsc.ac.cn', '国家授时中心', '中国大陆'),
+    ('ntp.sjtu.edu.cn', '上海交通大学', '中国大陆'),
+    ('cn.pool.ntp.org', '中国 NTP 池', '中国大陆'),
+    ('time.cloudflare.com', 'Cloudflare', '全球 Anycast'),
+    ('time.google.com', 'Google Public NTP', '全球 Anycast'),
+    ('time.apple.com', 'Apple', '全球 Anycast'),
+    ('time.windows.com', 'Microsoft', '全球 Anycast'),
+    ('pool.ntp.org', 'NTP Pool', '全球'),
+    ('hk.pool.ntp.org', '香港 NTP 池', '亚太'),
+    ('tw.pool.ntp.org', '台湾 NTP 池', '亚太'),
+    ('jp.pool.ntp.org', '日本 NTP 池', '亚太'),
+    ('kr.pool.ntp.org', '韩国 NTP 池', '亚太'),
+    ('sg.pool.ntp.org', '新加坡 NTP 池', '亚太'),
+    ('au.pool.ntp.org', '澳大利亚 NTP 池', '亚太'),
+    ('asia.pool.ntp.org', '亚洲 NTP 池', '亚太'),
+    ('us.pool.ntp.org', '美国 NTP 池', '欧洲/美洲'),
+    ('europe.pool.ntp.org', '欧洲 NTP 池', '欧洲/美洲'),
+    ('uk.pool.ntp.org', '英国 NTP 池', '欧洲/美洲'),
+    ('de.pool.ntp.org', '德国 NTP 池', '欧洲/美洲'),
+    ('fr.pool.ntp.org', '法国 NTP 池', '欧洲/美洲'),
+    ('ca.pool.ntp.org', '加拿大 NTP 池', '欧洲/美洲'),
+]
+NTP_HOST_IDS = {h for h, _, _ in NTP_SERVERS}
 AUTH_FILE = os.path.join(BASE, 'auth.json')
 KEY_FILE = os.path.join(BASE, 'secret.key')
 COOKIE_NAME = 'ntpbox_auth'
@@ -655,6 +684,183 @@ def status():
     return res
 
 
+def _ntp_query(host, timeout=1.5):
+    t0 = time.time()
+    res = {'host': host, 'ok': False, 'rtt_ms': None, 'offset_ms': None, 'stratum': None, 'ts': int(t0)}
+    try:
+        infos = socket.getaddrinfo(host, 123, socket.AF_INET, socket.SOCK_DGRAM)
+        if not infos:
+            res['error'] = 'DNS 失败'
+            return res
+        ip = infos[0][4][0]
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(timeout)
+        pkt = b'\x1b' + 47 * b'\x00'
+        t1 = time.time()
+        s.sendto(pkt, (ip, 123))
+        data, _ = s.recvfrom(512)
+        t4 = time.time()
+        s.close()
+        if len(data) < 48:
+            res['error'] = '响应过短'
+            return res
+        li = (data[0] >> 6) & 3
+        ver = (data[0] >> 3) & 7
+        mode = data[0] & 7
+        stratum = data[1]
+        if mode != 4 or stratum == 0 or stratum >= 16 or li == 3:
+            res['error'] = 'KoD/未同步'
+            res['stratum'] = stratum
+            return res
+
+        def ts(b):
+            sec = int.from_bytes(b[0:4], 'big') - 2208988800
+            frac = int.from_bytes(b[4:8], 'big') / 4294967296.0
+            return sec + frac
+
+        t2 = ts(data[32:40])
+        t3 = ts(data[40:48])
+        rtt = t4 - t1
+        delay = rtt - (t3 - t2)
+        offset = ((t2 - t1) + (t3 - t4)) / 2.0
+        res.update({'ok': True, 'rtt_ms': round(rtt * 1000, 1), 'offset_ms': round(offset * 1000, 2),
+                    'delay_ms': round(delay * 1000, 1), 'stratum': stratum, 'ip': ip})
+    except Exception as e:
+        res['error'] = str(e) or e.__class__.__name__
+    return res
+
+
+def _measure_hosts(hosts):
+    hosts = [h for h in hosts if h in NTP_HOST_IDS]
+    out = {}
+    if not hosts:
+        return out
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(hosts))) as ex:
+        for r in ex.map(_ntp_query, hosts):
+            out[r['host']] = r
+    return out
+
+
+def _load_ntp_state():
+    try:
+        st = json.loads(read_file(NTP_SOURCE_FILE, '{}') or '{}')
+    except ValueError:
+        st = {}
+    if not isinstance(st, dict):
+        st = {}
+    st.setdefault('mode', 'auto')
+    st.setdefault('selected', [])
+    st.setdefault('results', {})
+    st.setdefault('updated', 0)
+    return st
+
+
+def _save_ntp_state(st):
+    tmp = NTP_SOURCE_FILE + '.new'
+    with open(tmp, 'w') as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(tmp, NTP_SOURCE_FILE)
+
+
+def _apply_ntp_sources(hosts):
+    try:
+        os.makedirs(SOURCES_DIR, exist_ok=True)
+        legacy = os.path.join(SOURCES_DIR, 'domestic.sources')
+        if os.path.exists(legacy):
+            os.remove(legacy)
+        lines = ['# managed by ntpbox web ui (网络 NTP 源)'] + [f'server {h} iburst' for h in hosts]
+        with open(os.path.join(SOURCES_DIR, 'network.sources'), 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        run(['chronyc', 'reload', 'sources'], timeout=5)
+    except Exception:
+        pass
+
+
+def _ntp_payload(st):
+    servers = []
+    best = None
+    for host, name, region in NTP_SERVERS:
+        r = st.get('results', {}).get(host, {})
+        item = {'host': host, 'name': name, 'region': region,
+                'ok': bool(r.get('ok')), 'rtt_ms': r.get('rtt_ms'), 'offset_ms': r.get('offset_ms'),
+                'stratum': r.get('stratum'), 'error': r.get('error')}
+        servers.append(item)
+        if item['ok'] and item['rtt_ms'] is not None:
+            if best is None or item['rtt_ms'] < best[0]:
+                best = (item['rtt_ms'], host)
+    return {'mode': st.get('mode', 'auto'), 'selected': st.get('selected', []),
+            'best': best[1] if best else None, 'updated': st.get('updated', 0), 'servers': servers}
+
+
+def ntp_sources_info():
+    st = _load_ntp_state()
+    if not st.get('selected'):
+        res = _measure_hosts(list(NTP_HOST_IDS))
+        st['results'] = res
+        oks = [(r['rtt_ms'], h) for h, r in res.items() if r.get('ok')]
+        if oks:
+            best = min(oks)[1]
+            st['mode'] = 'auto'
+            st['selected'] = [best]
+            st['updated'] = int(time.time())
+            _apply_ntp_sources([best])
+            _save_ntp_state(st)
+    return _ntp_payload(st)
+
+
+def ntp_measure(hosts):
+    st = _load_ntp_state()
+    if hosts:
+        targets = [h for h in hosts if h in NTP_HOST_IDS]
+    else:
+        targets = list(NTP_HOST_IDS)
+    res = _measure_hosts(targets)
+    st.setdefault('results', {}).update(res)
+    st['updated'] = int(time.time())
+    _save_ntp_state(st)
+    payload = _ntp_payload(st)
+    payload['results'] = res
+    return payload
+
+
+def ntp_select(req):
+    st = _load_ntp_state()
+    mode = str(req.get('mode', ''))
+    if mode == 'auto':
+        res = _measure_hosts(list(NTP_HOST_IDS))
+        st['results'] = res
+        oks = [(r['rtt_ms'], h) for h, r in res.items() if r.get('ok')]
+        if not oks:
+            _save_ntp_state(st)
+            return {'ok': False, 'error': '所有 NTP 服务器测速失败', 'state': _ntp_payload(st)}
+        best = min(oks)[1]
+        st['mode'] = 'auto'
+        st['selected'] = [best]
+        st['updated'] = int(time.time())
+        _apply_ntp_sources([best])
+        _save_ntp_state(st)
+        payload = _ntp_payload(st)
+        payload.update({'ok': True, 'message': f'已自动选择最低延迟服务器：{best}（{res[best]["rtt_ms"]} ms）'})
+        return payload
+    if mode == 'manual':
+        hosts = []
+        for h in req.get('hosts', []):
+            h = str(h)
+            if h in NTP_HOST_IDS and h not in hosts:
+                hosts.append(h)
+        if not hosts:
+            return {'ok': False, 'error': '请至少选择一个 NTP 服务器', 'state': _ntp_payload(st)}
+        st['mode'] = 'manual'
+        st['selected'] = hosts
+        st['updated'] = int(time.time())
+        _apply_ntp_sources(hosts)
+        _save_ntp_state(st)
+        payload = _ntp_payload(st)
+        payload.update({'ok': True, 'message': '已应用手动选择：' + '、'.join(hosts)})
+        return payload
+    return {'ok': False, 'error': '参数错误'}
+
+
 def parse_ap_conf():
     conf = {}
     for line in read_file(AP_CONF).splitlines():
@@ -958,6 +1164,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(ZONES)
             elif self.path.startswith('/api/ap'):
                 self._json(ap_info())
+            elif self.path.startswith('/api/ntp_sources'):
+                self._json(ntp_sources_info())
             else:
                 self.send_error(404)
         else:
@@ -1014,6 +1222,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/exec'):
             self._json(run_shell(str(req.get('cmd', ''))))
+            return
+        if self.path.startswith('/api/ntp_measure'):
+            hosts = req.get('hosts') or []
+            if not isinstance(hosts, list):
+                hosts = []
+            self._json(ntp_measure([str(h) for h in hosts]))
+            return
+        if self.path.startswith('/api/ntp_select'):
+            self._json(ntp_select(req))
             return
         if self.path.startswith('/api/ap_settings'):
             self._json(save_ap_settings(req))
