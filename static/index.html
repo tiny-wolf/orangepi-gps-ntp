@@ -23,7 +23,7 @@ h1{font-size:17px;margin:0;font-weight:600;color:#c9d6e2}
 .tzbox{min-width:250px;max-width:100%}
 .tzrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .tzrow select{flex:1 1 180px;min-width:0}
-select,input{background:#0e151d;border:1px solid #2b3a4d;color:var(--text);border-radius:8px;padding:8px 10px;font-size:14px;width:100%}
+select,input{background:#0e151d;border:1px solid #2b3a4d;color:var(--text);border-radius:8px;padding:7px 9px;font-size:13.5px;width:100%}
 select{max-width:100%}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0}
@@ -51,7 +51,7 @@ tr:last-child td{border-bottom:0}
 .chip.dim{opacity:.55}
 .apstatus{margin-top:10px;padding:10px 12px;border-radius:10px;background:#0e151d;border:1px solid #1f2b39;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
 .apstatus .ok{color:#6fdc8c}.apstatus .bad{color:#ff9c9c}
-.apform{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:12px}
+.apform{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:8px}
 .field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#9aa7b4;min-width:0}
 .field.full{grid-column:1/-1}
 .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
@@ -115,46 +115,47 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
     </details>
   </section>
 
-  <section class="card wide">
-    <h2>WiFi 热点设置</h2>
-    <div class="apstatus" id="ap-status">加载中…</div>
-    <div class="hint">WiFi 支持 2.4GHz 与 5GHz 两个频段（5GHz 使用非 DFS 信道 149~165）；单射频芯片同一时间只能开一个频段的热点，切换频段会重启热点几秒。</div>
-    <form class="apform" id="apform" autocomplete="off">
-      <label class="field">WiFi 名称（SSID）
-        <input id="f-ssid" maxlength="32" required>
-      </label>
-      <label class="field">WiFi 密码（8~63 位）
-        <input id="f-pass" maxlength="63" required>
-      </label>
-      <label class="field">频段
-        <select id="f-band"></select>
-      </label>
-      <label class="field">信道
-        <select id="f-channel"></select>
-      </label>
-      <label class="field">热点 IP（网关地址）
-        <input id="f-gw" placeholder="192.168.12.1">
-      </label>
-      <label class="field">子网掩码
-        <input value="255.255.255.0" disabled>
-      </label>
-      <label class="field">DHCP 起始 IP
-        <input id="f-ds" placeholder="192.168.12.10">
-      </label>
-      <label class="field">DHCP 结束 IP
-        <input id="f-de" placeholder="192.168.12.250">
-      </label>
-      <label class="field">租期（小时）
-        <input id="f-lease" type="number" min="1" max="720" value="24">
-      </label>
-      <div class="field full">
-        <div class="btnrow" style="margin-top:2px">
-          <button type="submit" id="ap-save">保存并重启热点</button>
-          <span class="sub" id="ap-note"></span>
+  <section class="card">
+    <h2>WiFi 热点</h2>
+    <div class="big" id="ap-big">--</div>
+    <div class="rows" id="ap-rows"></div>
+    <details>
+      <summary>修改热点设置</summary>
+      <form class="apform" id="apform" autocomplete="off">
+        <label class="field">WiFi 名称
+          <input id="f-ssid" maxlength="32" required>
+        </label>
+        <label class="field">密码（8~63 位）
+          <input id="f-pass" maxlength="63" required>
+        </label>
+        <label class="field">频段
+          <select id="f-band"></select>
+        </label>
+        <label class="field">信道
+          <select id="f-channel"></select>
+        </label>
+        <label class="field">网关 IP
+          <input id="f-gw" placeholder="192.168.12.1">
+        </label>
+        <label class="field">DHCP 起始 IP
+          <input id="f-ds" placeholder="192.168.12.10">
+        </label>
+        <label class="field">DHCP 结束 IP
+          <input id="f-de" placeholder="192.168.12.250">
+        </label>
+        <label class="field">租期（小时）
+          <input id="f-lease" type="number" min="1" max="720" value="24">
+        </label>
+        <div class="field full">
+          <div class="btnrow" style="margin-top:0">
+            <button type="submit" id="ap-save">保存并重启热点</button>
+            <span class="sub" id="ap-note"></span>
+          </div>
         </div>
-      </div>
-    </form>
-    <div class="msg" id="apmsg"></div>
+      </form>
+      <div class="hint">单射频芯片同一时间只能开一个频段的热点；切换频段/信道会重启热点几秒。子网掩码固定 255.255.255.0。</div>
+      <div class="msg" id="apmsg"></div>
+    </details>
     <details>
       <summary id="cli-sum">已连接设备</summary>
       <div class="tablewrap">
@@ -444,8 +445,7 @@ function render(d){
   $('svc-pills').innerHTML = Object.keys(svcNames).map(k =>
     pill(svcNames[k] + (svc[k] === 'active' ? ' 正常' : ' 异常'), svc[k] === 'active' ? 'ok' : 'bad')).join('');
 
-  /* 热点状态 + 客户端 */
-  if (!apCfg) $('ap-status').innerHTML = '热点状态加载中…';
+  /* 客户端 */
   renderClients(d.clients || []);
 
   /* 时区下拉初始化 */
@@ -483,6 +483,27 @@ function fillChannels(band, selected){
   if (selected != null && list.includes(Number(selected))) $('f-channel').value = String(selected);
 }
 
+function renderApStatus(rt, c){
+  rt = rt || {};
+  c = c || {};
+  const ip = rt.ip || c.gateway || '';
+  const bandTxt = rt.band ? rt.band + 'GHz' : '';
+  const chTxt = rt.channel != null ? ('信道 ' + rt.channel) : '';
+  if (rt.running) {
+    $('ap-big').innerHTML = `<span class="ok">运行中</span> <small>${esc(rt.ssid || c.ssid || '')}</small>`;
+    $('ap-rows').innerHTML = [
+      row('热点名称', esc(rt.ssid || c.ssid || '--')),
+      row('频段/信道', esc([bandTxt, chTxt].filter(Boolean).join(' · ') || '--')),
+      row('管理地址', ip ? `<b>http://${esc(ip)}</b>` : '--'),
+      row('DHCP 范围', `${esc(c.dhcp_start || '--')} ~ ${esc(c.dhcp_end || '--')}（租期 ${esc(c.lease_h || '--')} 小时）`),
+      row('已连接设备', `${esc((rt.clients || []).length)} 台`),
+    ].join('');
+  } else {
+    $('ap-big').innerHTML = `<span class="bad">未运行</span>`;
+    $('ap-rows').innerHTML = row('热点名称', esc(c.ssid || '--'));
+  }
+}
+
 function applyApInfo(info){
   apChannels = info.channels || apChannels;
   const c = info.config || {};
@@ -498,16 +519,8 @@ function applyApInfo(info){
   $('f-lease').value = c.lease_h || 24;
   apCfg = c;
   apDirty = false;
-  const bandTxt = rt.band ? rt.band + 'GHz' : '';
-  const chTxt = rt.channel != null ? ('信道 ' + rt.channel) : '';
-  if (rt.running) {
-    $('ap-status').innerHTML = `<span class="ok">● 运行中</span> · ${esc(rt.ssid || c.ssid || '')} · ${esc(bandTxt)} ${esc(chTxt)} · ` +
-      `管理地址 <b>http://${esc(rt.ip || c.gateway)}</b> · 已连接 ${esc((rt.clients || []).length)} 台设备`;
-    $('ap-note').textContent = `当前热点地址 http://${rt.ip || c.gateway}`;
-  } else {
-    $('ap-status').innerHTML = `<span class="bad">● 未运行</span>`;
-    $('ap-note').textContent = '';
-  }
+  renderApStatus(rt, c);
+  $('ap-note').textContent = rt.running ? `当前热点地址 http://${rt.ip || c.gateway}` : '';
 }
 
 let _apBusy = false;
@@ -518,16 +531,9 @@ async function refreshAp(){
     const r = await fetch('/api/ap', {cache: 'no-store'});
     if (!r.ok) return;
     const info = await r.json();
-    if (!apDirty) applyApInfo(info);
-    else {
-      const rt = info.runtime || {};
-      if (rt.running) {
-        $('ap-status').innerHTML = `<span class="ok">● 运行中</span> · ${esc(rt.ssid || '')} · ${esc(rt.band ? rt.band + 'GHz' : '')} ${rt.channel != null ? '信道 ' + rt.channel : ''} · 管理地址 <b>http://${esc(rt.ip || '')}</b>`;
-      } else {
-        $('ap-status').innerHTML = `<span class="bad">● 未运行</span>`;
-      }
-    }
     apChannels = info.channels || apChannels;
+    if (!apDirty) applyApInfo(info);
+    else renderApStatus(info.runtime || {}, apCfg || info.config || {});
   } catch (e) {
   } finally {
     _apBusy = false;
