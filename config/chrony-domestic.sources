@@ -1,0 +1,3 @@
+server ntp.aliyun.com iburst
+server ntp.tencent.com iburst
+server cn.pool.ntp.org iburst
