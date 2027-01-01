@@ -1,0 +1,12 @@
+[Unit]
+Description=Instantiate DS3231 and SHT30 I2C devices on i2c-3
+After=systemd-modules-load.service
+ConditionPathExists=/dev/i2c-3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'modprobe rtc-ds1307; modprobe sht3x; [ -e /sys/bus/i2c/devices/3-0068 ] || echo ds3231 0x68 > /sys/bus/i2c/devices/i2c-3/new_device; [ -e /sys/bus/i2c/devices/3-0044 ] || echo sht3x 0x44 > /sys/bus/i2c/devices/i2c-3/new_device'
+
+[Install]
+WantedBy=multi-user.target

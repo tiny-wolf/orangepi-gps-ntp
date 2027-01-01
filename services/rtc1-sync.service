@@ -1,0 +1,6 @@
+[Unit]
+Description=Write system time to DS3231 (rtc1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/hwclock -w -f /dev/rtc1

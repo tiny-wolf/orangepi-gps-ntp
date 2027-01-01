@@ -1,0 +1,12 @@
+[Unit]
+Description=OrangePi GPS NTP web management UI
+After=network.target chrony.service gpsd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/ntpbox/webui.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

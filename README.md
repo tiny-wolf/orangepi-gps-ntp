@@ -1,0 +1,94 @@
+# OrangePi GPS NTP 授时服务器
+
+OrangePi Zero 3（H618）上的 GPS+PPS 高精度 NTP 服务器，带 Web 管理界面和 WiFi 热点。
+
+## 功能
+
+- **GPS 授时**：ATGM336H GPS 模块（UART + PPS）→ gpsd → chrony，PPS 直接锁定，Stratum 1，微秒级精度
+- **本地时间源**：DS3231 RTC（I2C 0x68，/dev/rtc1）+ SHT30 温湿度（0x44）+ INA226 电流监测（可选）
+- **Web 管理面板**（Python 标准库，端口 80，手机友好，每 2 秒刷新、时钟每秒走字）：
+  - 时间校准状态（大白话显示授时来源、偏差、走时速度；高级数据折叠）
+  - GPS 定位（经纬度、海拔、卫星分组明细、PPS 状态）
+  - WiFi 热点设置：SSID / 密码 / 信道 / 网关 IP / DHCP 起止 IP / 租期，保存后自动重启热点
+  - 已连接设备列表（dnsmasq 租约 + hostapd_cli）
+  - 时区：手动时区下拉（400+ 时区）或 **自动（根据 GPS 定位）**
+  - 硬件传感器（SHT30 温湿度、DS3231 温度、CPU/GPU/VE/DDR 温度，中文标签）
+  - 维护操作：同步 RTC、重启 gpsd / chrony / WiFi 热点
+- **WiFi 热点**：create_ap（NAT 到 eth0），默认 2.4GHz 信道 1，SSID `OrangePi-NTP`
+- **NTP 服务**：chrony 监听 UDP 123，`allow 192.168.50.0/24`（按需修改网段）
+
+## 硬件接线（OrangePi Zero 3 26pin）
+
+| 信号 | 排针 | 说明 |
+|---|---|---|
+| 3.3V | pin 1 | 模块 VCC |
+| GND | pin 6 / 9 | 共地 |
+| I2C SDA | pin 3 | TWI3-SDA (PH4) → i2c-3 |
+| I2C SCL | pin 5 | TWI3-SCK (PH5) → i2c-3 |
+| PPS | pin 7 | PC9 / GPIO-73（pps-gpio） |
+| GPS TX | pin 10 | UART5_RX (PH3) → /dev/ttyS5 |
+| GPS RX | pin 8 | UART5_TX (PH2) |
+
+注意：
+- OrangePi Zero 3 排针 I2C **没有上拉电阻**，必须在 SDA/SCL 到 3.3V 之间外接 4.7k~10k 上拉（树莓派自带 1.8k 所以不用）。
+- 4.7k/10k 上拉接好后 i2c-3 上应出现 0x68（DS3231）、0x44（SHT30）、0x57（模块 EEPROM，可选）。
+- 官方镜像（Debian 11/12、Ubuntu 5.4/6.1）需要 `/boot/orangepiEnv.txt` 开启 `overlays=ph-i2c3 ph-uart5` 和 `user_overlays=pps-gpio`（自制 pps-gpio.dtbo 用 PC9）。
+
+## 文件结构
+
+```
+webui.py                       Web 管理后端（纯 Python 3 标准库）
+static/index.html              前端单页（内联 CSS/JS）
+config/create_ap.conf          create_ap 配置（SSID/密码/信道/网关/DHCP 范围）
+config/gpsd.default            /etc/default/gpsd 模板
+config/chrony-gps-pps.conf     /etc/chrony/chrony.conf 追加片段
+services/ntpbox-web.service    Web 管理 systemd 服务
+services/create_ap.service     WiFi 热点 systemd 服务（含 iw reg set CN）
+services/i2c-modules.service   DS3231/SHT30 自动实例化（OrangePi 供应商 Debian）
+services/rtc1-sync.service+    DS3231 每小时校准定时器
+scripts/patch_create_ap.py     给 create_ap 增加自定义 DHCP 范围支持（DHCP_RANGE_START/END/LEASE）
+scripts/install.sh             一键安装脚本（Debian 系）
+```
+
+## 安装步骤（Debian 系）
+
+```bash
+sudo apt-get update
+sudo apt-get install -y chrony gpsd gpsd-clients i2c-tools hostapd dnsmasq iw curl
+# 1) create_ap（oblique/create_ap v0.4.6）
+sudo apt-get install -y wget unzip
+curl -sSL -o /tmp/create_ap.zip https://codeload.github.com/oblique/create_ap/zip/refs/heads/master
+sudo unzip -o /tmp/create_ap.zip -d /tmp && sudo cp -r /tmp/create_ap-master /opt/create_ap
+sudo cp /opt/create_ap/create_ap /usr/bin/create_ap && sudo chmod +x /usr/bin/create_ap
+# 2) 打补丁支持自定义 DHCP 范围
+sudo python3 scripts/patch_create_ap.py
+# 3) 拷贝本仓库文件（或直接运行 scripts/install.sh）
+```
+
+## 关键配置
+
+`/etc/chrony/chrony.conf` 追加：
+
+```
+refclock SHM 0 offset 0.5 delay 0.2 refid NMEA noselect
+refclock PPS /dev/pps0 refid PPS prefer
+allow 192.168.50.0/24
+```
+
+说明：
+- chrony 4.0（Debian 11）实测 `lock NMEA` 不生效，去掉 lock 由 NTP 池兜底整秒 + PPS 精调即可（`#* PPS` 选中，Stratum 1）。
+- `gpsd`：`DEVICES="/dev/ttyS5 /dev/pps0"`，`GPSD_OPTIONS="-n"`，`USBAUTO="false"`。
+- 串口设备名随系统/内核变化：OrangePi 供应商 Debian 是 `/dev/ttyS5`；Armbian 请用 `ls /dev/ttyS*` 或 `dmesg | grep tty` 确认后修改。
+- `i2cdetect` 在 `/usr/sbin`，非登录 shell 的 PATH 可能没有。
+
+## 已知限制
+
+- **5GHz 热点不可用**：OrangePi Zero 3 的 Unisoc UWE5622 (AW859A) 驱动/固件实测 5GHz AP 能 `AP-ENABLED`（channel 149）但手机和电脑都搜不到 SSID；2.4GHz 正常。界面仅提供 2.4GHz。
+- **驱动假死**：反复切换频段/重启 create_ap 后可能出现 hostapd `AP-ENABLED` 但无信标，`modprobe -r sprdwl_ng && modprobe sprdwl_ng` 有时无效，需重启板子。
+- **客户端信号强度**：该驱动 `iw station dump` 为空、hostapd `signal=0`，页面显示 `--`。
+- **SHT30 温度 quirk**：部分内核下单次测量命令返回 temp=-45°C（湿度正常）。
+- GPS 室内信号弱时会掉定位，chrony 自动退回互联网 NTP 兜底（页面有明确提示），定位恢复后自动切回 PPS。
+
+## License
+
+个人项目，随意使用。

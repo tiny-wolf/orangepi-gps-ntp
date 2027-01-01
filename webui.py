@@ -1,0 +1,755 @@
+#!/usr/bin/env python3
+import glob
+import ipaddress
+import json
+import math
+import os
+import re
+import socket
+import subprocess
+import time
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
+os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(BASE, 'static')
+AP_CONF = '/etc/create_ap.conf'
+TZ_MODE_FILE = os.path.join(BASE, 'tz_mode')
+TZ_CACHE_FILE = os.path.join(BASE, 'tz_cache.json')
+
+
+def read_file(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def run(cmd, timeout=3):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except Exception as e:
+        return -1, '', str(e)
+
+
+def _parse_iso6709(s):
+    m = re.match(r'^([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?$', s.strip())
+    if not m:
+        return None
+    lat = int(m.group(2)) + int(m.group(3)) / 60.0 + (int(m.group(4)) / 3600.0 if m.group(4) else 0)
+    lon = int(m.group(6)) + int(m.group(7)) / 60.0 + (int(m.group(8)) / 3600.0 if m.group(8) else 0)
+    if m.group(1) == '-':
+        lat = -lat
+    if m.group(5) == '-':
+        lon = -lon
+    return lat, lon
+
+
+def _load_zones():
+    zones = []
+    seen = set()
+    lines = read_file('/usr/share/zoneinfo/zone.tab').splitlines()
+    for line in lines:
+        if not line or line.startswith('#'):
+            continue
+        p = line.split('\t')
+        if len(p) < 3:
+            continue
+        tz = p[2].strip()
+        comment = p[3].strip() if len(p) > 3 else ''
+        coords = _parse_iso6709(p[1]) if len(p) > 1 else None
+        if coords:
+            ZONE_COORDS.append((tz, coords[0], coords[1]))
+        if tz in seen:
+            continue
+        seen.add(tz)
+        zones.append((tz, comment))
+    for tz in ('Asia/Shanghai', 'UTC'):
+        if tz not in seen:
+            seen.add(tz)
+            zones.append((tz, '中国标准时间' if tz == 'Asia/Shanghai' else '协调世界时'))
+    out = []
+    for tz, comment in zones:
+        try:
+            off = datetime.now(ZoneInfo(tz)).strftime('%z')
+            off = 'UTC' + off[:3] + ':' + off[3:] if off else ''
+        except Exception:
+            off = ''
+        out.append({'id': tz, 'comment': comment, 'offset': off})
+    return out
+
+
+ZONE_COORDS = []
+ZONES = _load_zones()
+ZONE_IDS = {z['id'] for z in ZONES}
+
+_TZ_FINDER = [None]
+
+
+def tz_from_coords(lat, lon):
+    try:
+        if _TZ_FINDER[0] is None:
+            from timezonefinder import TimezoneFinder
+            _TZ_FINDER[0] = TimezoneFinder()
+        tz = _TZ_FINDER[0].timezone_at(lng=lon, lat=lat)
+        if tz and tz in ZONE_IDS:
+            return tz
+    except Exception:
+        pass
+    key = f'{round(lat, 1)},{round(lon, 1)}'
+    cache = {}
+    try:
+        cache = json.loads(read_file(TZ_CACHE_FILE, '{}') or '{}')
+    except ValueError:
+        cache = {}
+    if cache.get(key) in ZONE_IDS:
+        return cache[key]
+    try:
+        url = (f'https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}'
+               f'&timezone=auto&forecast_days=1')
+        rc, out, _ = run(['curl', '-sS', '-m', '5', url], timeout=8)
+        if rc == 0 and out:
+            tz = json.loads(out).get('timezone')
+            if tz in ZONE_IDS:
+                cache[key] = tz
+                try:
+                    with open(TZ_CACHE_FILE, 'w') as f:
+                        json.dump(cache, f)
+                except OSError:
+                    pass
+                return tz
+    except Exception:
+        pass
+    best = None
+    for tz, zlat, zlon in ZONE_COORDS:
+        d = (lat - zlat) ** 2 + ((lon - zlon) * math.cos(math.radians(lat))) ** 2
+        if best is None or d < best[0]:
+            best = (d, tz)
+    return best[1] if best else None
+
+
+def get_tz_mode():
+    return read_file(TZ_MODE_FILE) or 'manual'
+
+
+def set_tz_mode(mode):
+    try:
+        with open(TZ_MODE_FILE, 'w') as f:
+            f.write(mode)
+    except OSError:
+        pass
+
+
+def apply_timezone(tz):
+    if tz not in ZONE_IDS:
+        return False
+    rc, _, _ = run(['timedatectl', 'set-timezone', tz], timeout=10)
+    return rc == 0
+
+
+_LAST_AUTO_CHECK = [0.0]
+
+
+def maybe_auto_tz(gps):
+    if get_tz_mode() != 'auto':
+        return
+    now = time.time()
+    if now - _LAST_AUTO_CHECK[0] < 30:
+        return
+    _LAST_AUTO_CHECK[0] = now
+    lat, lon = gps.get('lat'), gps.get('lon')
+    if not gps.get('fix') or lat is None or lon is None:
+        return
+    tz = tz_from_coords(lat, lon)
+    if tz and tz != current_tz():
+        apply_timezone(tz)
+
+
+def current_tz():
+    tz = read_file('/etc/timezone')
+    if tz:
+        return tz
+    rc, out, _ = run(['timedatectl', 'show', '-p', 'Timezone', '--value'])
+    return out.strip() or 'UTC'
+
+
+def system_info():
+    k = os.uname()
+    try:
+        uptime = int(float(read_file('/proc/uptime', '0').split()[0]))
+    except (ValueError, IndexError):
+        uptime = 0
+    now = time.localtime()
+    off = time.strftime('%z', now)
+    if re.match(r'^[+-]\d{4}$', off):
+        off = 'UTC' + off[:3] + ':' + off[3:]
+    return {
+        'hostname': socket.gethostname(),
+        'kernel': f'{k.release} {k.machine}',
+        'uptime_s': uptime,
+        'now_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'now_local': time.strftime('%Y-%m-%d %H:%M:%S', now),
+        'tz': current_tz(),
+        'tz_mode': get_tz_mode(),
+        'tz_abbr': time.strftime('%Z', now),
+        'tz_offset': off,
+    }
+
+
+def chrony_tracking():
+    rc, out, _ = run(['chronyc', '-n', 'tracking'])
+    raw = {}
+    if rc == 0:
+        for line in out.splitlines():
+            if ':' in line:
+                k, v = line.split(':', 1)
+                raw[k.strip()] = v.strip()
+    return {
+        'ok': rc == 0,
+        'reference_id': raw.get('Reference ID', ''),
+        'stratum': raw.get('Stratum', ''),
+        'ref_time': raw.get('Ref time (UTC)', ''),
+        'system_time': raw.get('System time', ''),
+        'last_offset': raw.get('Last offset', ''),
+        'rms_offset': raw.get('RMS offset', ''),
+        'frequency': raw.get('Frequency', ''),
+        'residual_freq': raw.get('Residual freq', ''),
+        'skew': raw.get('Skew', ''),
+        'update_interval': raw.get('Update interval', ''),
+        'leap_status': raw.get('Leap status', ''),
+    }
+
+
+def chrony_sources():
+    rc, out, _ = run(['chronyc', '-n', 'sources'])
+    rows = []
+    for line in out.splitlines():
+        t = line.split()
+        if len(t) < 7:
+            continue
+        if len(t[0]) != 2 or t[0][0] not in '^=#' or t[0][1] not in '*+-x~?':
+            continue
+        rows.append({
+            'mode': t[0][0], 'state': t[0][1], 'name': t[1],
+            'stratum': t[2], 'poll': t[3], 'reach': t[4], 'lastrx': t[5],
+            'sample': ' '.join(t[6:]),
+        })
+    return rows
+
+
+def gps_info():
+    info = {'gpsd': False, 'fix': False}
+    tpv = sky = None
+    try:
+        s = socket.create_connection(('127.0.0.1', 2947), timeout=1.0)
+        s.sendall(b'?WATCH={"enable":true,"json":true};\n?POLL;\n')
+        s.settimeout(0.4)
+        buf = b''
+        t0 = time.time()
+        while time.time() - t0 < 1.1:
+            try:
+                chunk = s.recv(65536)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            buf += chunk
+        s.close()
+        info['gpsd'] = True
+    except Exception as e:
+        info['error'] = str(e)
+        return info
+    for line in buf.decode('utf-8', 'ignore').splitlines():
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        c = j.get('class')
+        if c == 'POLL':
+            if j.get('tpv'):
+                tpv = j['tpv'][-1]
+            if j.get('sky'):
+                sky = j['sky'][-1]
+        elif c == 'TPV':
+            tpv = j
+        elif c == 'SKY':
+            sky = j
+    if sky:
+        sats = sky.get('satellites') or []
+        info['sats'] = [{
+            'prn': x.get('PRN'), 'el': x.get('el'), 'az': x.get('az'),
+            'ss': x.get('ss'), 'used': bool(x.get('used')),
+            'gnssid': x.get('gnssid'),
+        } for x in sats]
+        info['sats_used'] = sum(1 for x in sats if x.get('used'))
+        info['sats_total'] = len(sats)
+        info['sats_signal'] = sum(1 for x in sats if (x.get('ss') or 0) > 0)
+    if tpv:
+        info['time'] = tpv.get('time')
+        info['mode'] = tpv.get('mode')
+        info['lat'] = tpv.get('lat')
+        info['lon'] = tpv.get('lon')
+        info['alt'] = tpv.get('alt')
+        info['speed'] = tpv.get('speed')
+        info['track'] = tpv.get('track')
+        info['fix'] = (tpv.get('mode') or 0) >= 2
+    return info
+
+
+def pps_info():
+    a = read_file('/sys/class/pps/pps0/assert')
+    if '#' not in a:
+        return {'ok': False}
+    sf, seq = a.split('#', 1)
+    try:
+        t = float(sf)
+        seq = int(seq)
+    except ValueError:
+        return {'ok': False}
+    return {'ok': True, 'timestamp': t, 'seq': seq, 'age': round(time.time() - t, 3)}
+
+
+def rtc_info():
+    out = {}
+    for r in sorted(glob.glob('/sys/class/rtc/rtc*')):
+        n = os.path.basename(r)
+        epoch = read_file(r + '/since_epoch')
+        local = ''
+        if epoch.isdigit():
+            local = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(epoch)))
+        out[n] = {
+            'name': read_file(r + '/name'),
+            'time': read_file(r + '/time'),
+            'date': read_file(r + '/date'),
+            'epoch': epoch,
+            'local': local,
+        }
+    return out
+
+
+def sensors():
+    out = []
+    for d in sorted(glob.glob('/sys/class/hwmon/hwmon*')):
+        name = read_file(d + '/name')
+        if not name:
+            continue
+        item = {'name': name}
+        try:
+            item['temp_c'] = round(int(read_file(d + '/temp1_input')) / 1000.0, 2)
+        except ValueError:
+            pass
+        try:
+            item['humidity'] = round(int(read_file(d + '/humidity1_input')) / 1000.0, 1)
+        except ValueError:
+            pass
+        if len(item) > 1:
+            out.append(item)
+    return out
+
+
+def net_info():
+    res = {'ifaces': {}}
+    rc, out, _ = run(['ip', '-4', '-o', 'addr', 'show'])
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) >= 4:
+            res['ifaces'].setdefault(p[1], {})['ipv4'] = p[3].split('/')[0]
+    rc, out, _ = run(['iw', 'dev', 'wlan0', 'info'])
+    m = re.search(r'ssid\s+(\S+)', out)
+    if m:
+        res['ssid'] = m.group(1)
+    if re.search(r'type\s+AP', out):
+        res['wlan_type'] = 'AP'
+    elif 'managed' in out:
+        res['wlan_type'] = 'station'
+    else:
+        res['wlan_type'] = 'unknown'
+    return res
+
+
+def ap_clients():
+    leases = {}
+    for f in glob.glob('/tmp/create_ap.wlan0.conf.*/dnsmasq.leases'):
+        for line in read_file(f).splitlines():
+            p = line.split()
+            if len(p) >= 4:
+                leases[p[1].lower()] = {'ip': p[2], 'hostname': '' if p[3] == '*' else p[3]}
+    stations = {}
+    rc, out, _ = run(['iw', 'dev', 'wlan0', 'station', 'dump'])
+    cur = None
+    for line in out.splitlines():
+        if line.startswith('Station '):
+            mac = line.split()[1].lower()
+            cur = {'mac': mac}
+            stations[mac] = cur
+        elif cur is not None and ':' in line:
+            k, v = line.split(':', 1)
+            k = k.strip()
+            v = v.strip()
+            if k == 'signal':
+                try:
+                    cur['signal_dbm'] = int(v.split()[0])
+                except (ValueError, IndexError):
+                    pass
+            elif k == 'tx bitrate':
+                cur['tx_rate'] = ' '.join(v.split()[:2])
+            elif k == 'connected time':
+                try:
+                    cur['connected_s'] = int(v.split()[0])
+                except (ValueError, IndexError):
+                    pass
+    ctrls = glob.glob('/tmp/create_ap.wlan0.conf.*/hostapd_ctrl')
+    if ctrls:
+        rc, out, _ = run(['hostapd_cli', '-p', ctrls[0], 'all_sta'])
+        macs = [l.strip().lower() for l in out.splitlines()
+                if re.match(r'^([0-9a-f]{2}:){5}[0-9a-f]{2}$', l.strip(), re.I)]
+        for mac in macs:
+            st = stations.setdefault(mac, {'mac': mac})
+            rc2, out2, _ = run(['hostapd_cli', '-p', ctrls[0], 'sta', mac])
+            for line in out2.splitlines():
+                if '=' not in line:
+                    continue
+                k, v = line.split('=', 1)
+                k = k.strip()
+                v = v.strip()
+                if k == 'flags':
+                    st['state'] = '已认证' if 'AUTHORIZED' in v else ('已关联' if 'ASSOC' in v else ('已认证中' if 'AUTH' in v else '连接中'))
+                elif k in ('connected_time', 'signal', 'rx_bytes', 'tx_bytes'):
+                    try:
+                        n = int(v)
+                    except ValueError:
+                        continue
+                    if k == 'connected_time':
+                        st['connected_s'] = n
+                    elif k == 'signal' and n != 0 and 'signal_dbm' not in st:
+                        st['signal_dbm'] = n
+                    elif k == 'rx_bytes':
+                        st['rx_bytes'] = n
+                    elif k == 'tx_bytes':
+                        st['tx_bytes'] = n
+    for mac in leases:
+        stations.setdefault(mac, {'mac': mac})
+    result = []
+    for mac, st in stations.items():
+        l = leases.get(mac, {})
+        st['ip'] = l.get('ip', '')
+        st['hostname'] = l.get('hostname', '')
+        result.append(st)
+    return result
+
+
+def services():
+    res = {}
+    for s in ('chrony', 'gpsd', 'create_ap', 'ntpbox-web'):
+        rc, out, _ = run(['systemctl', 'is-active', s])
+        res[s] = out.strip() or 'unknown'
+    return res
+
+
+def status():
+    gps = gps_info()
+    maybe_auto_tz(gps)
+    return {
+        'system': system_info(),
+        'chrony': chrony_tracking(),
+        'sources': chrony_sources(),
+        'gps': gps,
+        'pps': pps_info(),
+        'rtc': rtc_info(),
+        'sensors': sensors(),
+        'net': net_info(),
+        'clients': ap_clients(),
+        'services': services(),
+    }
+
+
+def parse_ap_conf():
+    conf = {}
+    for line in read_file(AP_CONF).splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        conf[k.strip()] = v.strip()
+    return conf
+
+
+def phy_channels():
+    chans = {'2.4': [], '5': []}
+    rc, out, _ = run(['iw', 'phy', 'phy0', 'info'])
+    band = None
+    for line in out.splitlines():
+        if 'Band 1:' in line:
+            band = '2.4'
+        elif 'Band 2:' in line:
+            band = '5'
+        elif band:
+            m = re.search(r'\*\s*(\d+)\s*MHz\s*\[(\d+)\]', line)
+            if m:
+                freq = int(m.group(1))
+                ch = int(m.group(2))
+                if band == '2.4' and 1 <= ch <= 13:
+                    chans[band].append(ch)
+                elif band == '5' and ch in (149, 153, 157, 161, 165):
+                    pass
+    for b in chans:
+        chans[b] = sorted(set(chans[b]))
+    return chans
+
+
+def ap_runtime():
+    res = {'running': False, 'clients': ap_clients()}
+    rc, out, _ = run(['iw', 'dev', 'wlan0', 'info'])
+    if re.search(r'type\s+AP', out):
+        res['running'] = True
+        m = re.search(r'ssid\s+(\S+)', out)
+        if m:
+            res['ssid'] = m.group(1)
+    ctrls = glob.glob('/tmp/create_ap.wlan0.conf.*/hostapd_ctrl')
+    if ctrls:
+        rc, out2, _ = run(['hostapd_cli', '-p', ctrls[0], 'status'])
+        m = re.search(r'state=(\S+)', out2)
+        res['state'] = m.group(1) if m else ''
+        m = re.search(r'freq=(\d+)', out2)
+        if m:
+            freq = int(m.group(1))
+            res['freq'] = freq
+            res['band'] = '2.4' if freq < 3000 else '5'
+            res['channel'] = (freq - 2407) // 5 if freq < 3000 else (freq - 5000) // 5
+        m = re.search(r'ssid\[0\]=(\S+)', out2)
+        if m and 'ssid' not in res:
+            res['ssid'] = m.group(1)
+    rc, out3, _ = run(['ip', '-4', '-o', 'addr', 'show', 'wlan0'])
+    m = re.search(r'inet\s+(\d+\.\d+\.\d+\.\d+)', out3)
+    res['ip'] = m.group(1) if m else ''
+    return res
+
+
+def ap_info():
+    conf = parse_ap_conf()
+    chans = phy_channels()
+    gw = conf.get('GATEWAY', '192.168.12.1')
+    prefix = gw.rsplit('.', 1)[0] if gw.count('.') == 3 else '192.168.12'
+    ch = conf.get('CHANNEL', '')
+    try:
+        channel = int(ch)
+    except ValueError:
+        channel = chans['2.4'][0] if chans['2.4'] else 1
+    try:
+        lease = int(conf.get('DHCP_LEASE', '24h').rstrip('h'))
+    except ValueError:
+        lease = 24
+    chans = {'2.4': chans['2.4']}
+    return {
+        'config': {
+            'ssid': conf.get('SSID', 'OrangePi-NTP'),
+            'passphrase': conf.get('PASSPHRASE', ''),
+            'band': conf.get('FREQ_BAND', '2.4'),
+            'channel': channel,
+            'gateway': gw,
+            'dhcp_start': conf.get('DHCP_RANGE_START') or prefix + '.10',
+            'dhcp_end': conf.get('DHCP_RANGE_END') or prefix + '.250',
+            'lease_h': lease,
+        },
+        'channels': chans,
+        'runtime': ap_runtime(),
+    }
+
+
+def _same24(a, b):
+    return a.split('.')[:3] == b.split('.')[:3]
+
+
+def save_ap_settings(p):
+    errs = []
+    ssid = str(p.get('ssid', '')).strip()
+    if not 1 <= len(ssid) <= 32:
+        errs.append('WiFi 名称需要 1~32 个字符')
+    pw = str(p.get('passphrase', ''))
+    if not 8 <= len(pw) <= 63:
+        errs.append('WiFi 密码需要 8~63 位（WPA2 要求）')
+    band = str(p.get('band', '2.4'))
+    if band != '2.4':
+        errs.append('本机 WiFi 驱动实测仅支持 2.4GHz 热点（5GHz 热点无法被手机搜到）')
+    chans = phy_channels()
+    if '2.4' not in chans or not chans['2.4']:
+        errs.append('不支持的频段')
+    try:
+        channel = int(p.get('channel'))
+    except (TypeError, ValueError):
+        channel = -1
+    if band in chans and channel not in chans[band]:
+        errs.append(f'{band}GHz 不支持信道 {p.get("channel")}')
+    gw = str(p.get('gateway', '')).strip()
+    dstart = str(p.get('dhcp_start', '')).strip()
+    dend = str(p.get('dhcp_end', '')).strip()
+    try:
+        ip_gw = ipaddress.IPv4Address(gw)
+        ip_s = ipaddress.IPv4Address(dstart)
+        ip_e = ipaddress.IPv4Address(dend)
+    except ValueError:
+        errs.append('IP 地址格式不正确')
+    else:
+        if gw.split('.')[-1] in ('0', '255') or dstart.split('.')[-1] in ('0', '255') or dend.split('.')[-1] in ('0', '255'):
+            errs.append('IP 地址不能以 .0 或 .255 结尾')
+        if not (_same24(gw, dstart) and _same24(gw, dend)):
+            errs.append('网关 IP、DHCP 起始/结束 IP 必须在同一个 /24 网段')
+        if int(ip_s) > int(ip_e):
+            errs.append('DHCP 起始 IP 不能大于结束 IP')
+        if ip_s <= ip_gw <= ip_e:
+            errs.append('网关 IP 不能在 DHCP 分配范围内')
+    try:
+        lease = int(p.get('lease_h', 24))
+    except (TypeError, ValueError):
+        lease = 0
+    if not 1 <= lease <= 720:
+        errs.append('租期需在 1~720 小时之间')
+    if errs:
+        return {'ok': False, 'error': '；'.join(errs)}
+    ht = 1 if band == '5' else 0
+    ac = 1 if band == '5' else 0
+    vht = '[RXLDPC][SHORT-GI-80][MAX-A-MPDU-LEN-EXP3]' if band == '5' else ''
+    seclines = [
+        f'CHANNEL={channel}',
+        f'GATEWAY={gw}',
+        'WPA_VERSION=2',
+        'ETC_HOSTS=0',
+        'DHCP_DNS=gateway',
+        'NO_DNS=0',
+        'NO_DNSMASQ=0',
+        'HIDDEN=0',
+        'MAC_FILTER=0',
+        'MAC_FILTER_ACCEPT=/etc/hostapd/hostapd.accept',
+        'ISOLATE_CLIENTS=0',
+        'SHARE_METHOD=nat',
+        f'IEEE80211N={ht}',
+        f'IEEE80211AC={ac}',
+        'HT_CAPAB=[HT40+]',
+        f'VHT_CAPAB={vht}',
+        'DRIVER=nl80211',
+        'NO_VIRT=1',
+        'COUNTRY=',
+        f'FREQ_BAND={band}',
+        'NEW_MACADDR=',
+        'DAEMONIZE=0',
+        'NO_HAVEGED=0',
+        'WIFI_IFACE=wlan0',
+        'INTERNET_IFACE=eth0',
+        f'SSID={ssid}',
+        f'PASSPHRASE={pw}',
+        'USE_PSK=0',
+        f'DHCP_RANGE_START={dstart}',
+        f'DHCP_RANGE_END={dend}',
+        f'DHCP_LEASE={lease}h',
+    ]
+    tmp = AP_CONF + '.new'
+    with open(tmp, 'w') as f:
+        f.write('\n'.join(seclines) + '\n')
+    os.replace(tmp, AP_CONF)
+    run(['systemctl', 'restart', 'create_ap'])
+    ok = False
+    for _ in range(18):
+        time.sleep(1)
+        rt = ap_runtime()
+        if rt.get('running') and rt.get('state') == 'ENABLED' and rt.get('ssid') == ssid:
+            ok = True
+            break
+    if ok:
+        return {'ok': True, 'message': f'已应用：SSID {ssid} · {band}GHz 信道 {channel} · 网关 {gw} · DHCP {dstart}~{dend}（租期 {lease} 小时）'}
+    log = run(['journalctl', '-u', 'create_ap', '-o', 'cat', '-n', '8', '--no-pager'])[1]
+    return {'ok': False, 'error': '热点启动失败（已尝试 18 秒）', 'log': log[-500:]}
+
+
+ACTIONS = {
+    'sync_rtc': ['hwclock', '-w', '-f', '/dev/rtc1'],
+    'restart_chrony': ['systemctl', 'restart', 'chrony'],
+    'restart_gpsd': ['systemctl', 'restart', 'gpsd'],
+    'restart_ap': ['systemctl', 'restart', 'create_ap'],
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body, ctype='application/json; charset=utf-8'):
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj).encode())
+
+    def do_GET(self):
+        if self.path in ('/', '/index.html'):
+            try:
+                with open(os.path.join(STATIC, 'index.html'), 'rb') as f:
+                    body = f.read()
+            except OSError:
+                self.send_error(404)
+                return
+            self._send(200, body, 'text/html; charset=utf-8')
+        elif self.path.startswith('/api/status'):
+            self._json(status())
+        elif self.path.startswith('/api/timezones'):
+            self._json(ZONES)
+        elif self.path.startswith('/api/ap'):
+            self._json(ap_info())
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        try:
+            ln = int(self.headers.get('Content-Length', '0'))
+            req = json.loads(self.rfile.read(ln) or b'{}')
+        except Exception:
+            self._json({'ok': False, 'error': '请求格式错误'}, 400)
+            return
+        if self.path.startswith('/api/ap_settings'):
+            self._json(save_ap_settings(req))
+            return
+        if self.path.startswith('/api/action'):
+            name = req.get('action')
+            if name == 'set_timezone':
+                tz = str(req.get('tz', ''))
+                if tz == 'auto':
+                    set_tz_mode('auto')
+                    _LAST_AUTO_CHECK[0] = 0.0
+                    g = gps_info()
+                    lat, lon = g.get('lat'), g.get('lon')
+                    if g.get('fix') and lat is not None and lon is not None:
+                        found = tz_from_coords(lat, lon)
+                        if found and apply_timezone(found):
+                            self._json({'ok': True, 'message': f'已启用自动时区（依据 GPS 定位 {lat:.2f}, {lon:.2f}）→ {found}'})
+                            return
+                        self._json({'ok': False, 'error': '已启用自动时区，但无法解析该坐标对应的时区'})
+                        return
+                    self._json({'ok': True, 'message': '已启用自动时区；当前 GPS 未定位，定位成功后会自动设置'})
+                    return
+                if tz not in ZONE_IDS:
+                    self._json({'ok': False, 'error': '未知时区'})
+                    return
+                set_tz_mode('manual')
+                rc, out, err = run(['timedatectl', 'set-timezone', tz], timeout=10)
+                self._json({'ok': rc == 0, 'message': f'时区已设为 {tz}' if rc == 0 else (out + err).strip()})
+                return
+            cmd = ACTIONS.get(name)
+            if not cmd:
+                self._json({'ok': False, 'error': '未知操作'}, 400)
+                return
+            rc, out, err = run(cmd, timeout=20)
+            self._json({'ok': rc == 0, 'rc': rc, 'output': (out + err).strip()})
+            return
+        self.send_error(404)
+
+
+if __name__ == '__main__':
+    ThreadingHTTPServer(('0.0.0.0', 80), Handler).serve_forever()

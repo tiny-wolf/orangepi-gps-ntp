@@ -1,0 +1,14 @@
+[Unit]
+Description=OrangePi WiFi AP (create_ap)
+After=network.target NetworkManager.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/iw reg set CN
+ExecStart=/usr/bin/create_ap --config /etc/create_ap.conf
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

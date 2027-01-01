@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrangePi GPS 授时服务器</title>
+<style>
+:root{--bg:#0b1016;--card:#121a24;--line:#243040;--text:#e8eef4;--muted:#8b98a5;--ok:#3fb950;--warn:#d29922;--err:#f85149;--accent:#58a6ff}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1120px;margin:0 auto;padding:12px}
+header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-start;justify-content:space-between;padding:10px 2px 14px}
+h1{font-size:17px;margin:0;font-weight:600;color:#c9d6e2}
+.clock{font-size:32px;font-weight:700;letter-spacing:.5px;line-height:1.25}
+.clocktz{font-size:14px;font-weight:500;color:var(--muted);letter-spacing:0;margin-left:4px}
+.sub{font-size:12px;color:var(--muted);margin-top:2px}
+.pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:#1c2735;border:1px solid #2b3a4d;color:#c7d3df;white-space:nowrap}
+.pill.ok{background:#123b22;border-color:#1f7a43;color:#8ff0b0}
+.pill.warn{background:#3b2d0a;border-color:#8c6d16;color:#f5d67a}
+.pill.bad{background:#3d1517;border-color:#8a2c2c;color:#ff9c9c}
+.tzbox{min-width:250px;max-width:100%}
+.tzrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.tzrow select{flex:1 1 180px;min-width:0}
+select,input{background:#0e151d;border:1px solid #2b3a4d;color:var(--text);border-radius:8px;padding:8px 10px;font-size:14px;width:100%}
+select{max-width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0}
+.card.wide{grid-column:1/-1}
+.card h2{font-size:13px;color:var(--muted);margin:0 0 10px;font-weight:600}
+.big{font-size:24px;font-weight:700;line-height:1.3}
+.big small{font-size:13px;font-weight:400;color:var(--muted)}
+.big .ok{color:#6fdc8c}.big .warn{color:#f5d67a}.big .bad{color:#ff9c9c}
+.rows{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;margin-top:10px;font-size:13.5px}
+.rows .k{color:var(--muted)}
+.rows .v{overflow-wrap:anywhere;min-width:0}
+.hint{font-size:12px;color:#7f8c9b;margin-top:10px;line-height:1.7}
+details{margin-top:10px}
+summary{cursor:pointer;color:#8ab4f8;font-size:13px;user-select:none;padding:2px 0}
+.tablewrap{overflow-x:auto;margin-top:8px;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #1c2633;white-space:nowrap}
+th{color:var(--muted);font-weight:500}
+tr:last-child td{border-bottom:0}
+.satgroup{margin-top:8px}
+.satgroup h3{font-size:12px;margin:0 0 4px;color:var(--muted);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12px;padding:4px 9px;border-radius:8px;background:#1a2433;border:1px solid #2a3a4d;white-space:nowrap}
+.chip.used{border-color:#1f7a43;background:#112a1c;color:#8ff0b0}
+.chip.dim{opacity:.55}
+.apstatus{margin-top:10px;padding:10px 12px;border-radius:10px;background:#0e151d;border:1px solid #1f2b39;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.apstatus .ok{color:#6fdc8c}.apstatus .bad{color:#ff9c9c}
+.apform{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:12px}
+.field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#9aa7b4;min-width:0}
+.field.full{grid-column:1/-1}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
+button.ghost{background:#1c2735;border:1px solid #2b3a4d;color:#c7d3df}
+button:disabled{opacity:.5}
+.msg{margin-top:8px;font-size:13px;min-height:18px;color:#9aa7b4;overflow-wrap:anywhere}
+.msg.ok{color:#6fdc8c}.msg.bad{color:#ff9c9c}
+.svc{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div style="min-width:0;flex:1 1 300px">
+    <h1 id="title">OrangePi GPS 授时服务器</h1>
+    <div class="clock"><span id="clocktime">--:--:--</span> <span class="clocktz" id="clocktz"></span></div>
+    <div class="sub" id="subl">加载中…</div>
+    <div class="pills" id="pills"></div>
+  </div>
+  <div class="tzbox">
+    <div class="sub">时区（本地时间显示）</div>
+    <div class="tzrow">
+      <select id="tzs"></select>
+      <button class="ghost" id="tzb">应用</button>
+    </div>
+    <div class="msg" id="tzmsg" style="margin-top:4px"></div>
+  </div>
+</header>
+
+<div class="grid">
+  <section class="card">
+    <h2>时间校准</h2>
+    <div class="big" id="ntp-big">--</div>
+    <div class="rows" id="ntp-rows"></div>
+    <div class="hint" id="ntp-hint"></div>
+    <details>
+      <summary>查看高级数据（原始来源列表）</summary>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>来源</th><th>状态</th><th>偏差</th><th>误差范围</th></tr></thead>
+          <tbody id="src-body"></tbody>
+        </table>
+      </div>
+      <div class="hint">
+        PPS = GPS 模块每秒发出的硬件脉冲（最准时）；NMEA = GPS 串口报文（只作参考）；
+        其他行 = 互联网 NTP 备用服务器。状态：使用中 / 参考 / 备用 / 未就绪。
+      </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>GPS 定位（ATGM336H）</h2>
+    <div class="big" id="gps-big">--</div>
+    <div class="rows" id="gps-rows"></div>
+    <div class="hint" id="gps-hint"></div>
+    <details id="gps-details">
+      <summary id="gps-sum">全部卫星明细</summary>
+      <div id="sat-groups"></div>
+    </details>
+  </section>
+
+  <section class="card wide">
+    <h2>WiFi 热点设置</h2>
+    <div class="apstatus" id="ap-status">加载中…</div>
+    <div class="hint">说明：本机 WiFi 芯片（Unisoc）虽然支持双频，但实测 5GHz 热点无法被手机/电脑搜到（驱动限制），所以只提供 2.4GHz 热点；同一时间只能开一个热点。</div>
+    <form class="apform" id="apform" autocomplete="off">
+      <label class="field">WiFi 名称（SSID）
+        <input id="f-ssid" maxlength="32" required>
+      </label>
+      <label class="field">WiFi 密码（8~63 位）
+        <input id="f-pass" maxlength="63" required>
+      </label>
+      <label class="field">频段
+        <select id="f-band"></select>
+      </label>
+      <label class="field">信道
+        <select id="f-channel"></select>
+      </label>
+      <label class="field">热点 IP（网关地址）
+        <input id="f-gw" placeholder="192.168.12.1">
+      </label>
+      <label class="field">子网掩码
+        <input value="255.255.255.0" disabled>
+      </label>
+      <label class="field">DHCP 起始 IP
+        <input id="f-ds" placeholder="192.168.12.10">
+      </label>
+      <label class="field">DHCP 结束 IP
+        <input id="f-de" placeholder="192.168.12.250">
+      </label>
+      <label class="field">租期（小时）
+        <input id="f-lease" type="number" min="1" max="720" value="24">
+      </label>
+      <div class="field full">
+        <div class="btnrow" style="margin-top:2px">
+          <button type="submit" id="ap-save">保存并重启热点</button>
+          <span class="sub" id="ap-note"></span>
+        </div>
+      </div>
+    </form>
+    <div class="msg" id="apmsg"></div>
+    <details>
+      <summary id="cli-sum">已连接设备</summary>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>设备</th><th>IP</th><th>信号</th><th>流量</th><th>已连接</th></tr></thead>
+          <tbody id="cli-body"></tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>硬件与传感器</h2>
+    <div class="rows" id="hw-rows"></div>
+    <div class="hint">DS3231 硬件时钟按国际惯例保存 UTC 时间（不受时区影响，换时区也不会改它），上面已换算成本地时间显示。</div>
+    <details>
+      <summary>更多温度</summary>
+      <div class="rows" id="temp-rows"></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>维护操作</h2>
+    <div class="svc" id="svc-pills"></div>
+    <div class="btnrow">
+      <button class="ghost" onclick="act('sync_rtc')">把系统时间写入 RTC 芯片</button>
+      <button class="ghost" onclick="act('restart_gpsd')">重启 GPS 服务</button>
+      <button class="ghost" onclick="act('restart_chrony')">重启时间校准服务</button>
+      <button class="ghost" onclick="act('restart_ap')">重启 WiFi 热点</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </section>
+</div>
+<footer>OrangePi Zero 3 · GPS + PPS 授时 · 页面每 2 秒自动刷新</footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------- 文本/单位人性化 ---------- */
+function parseUnitNs(str){
+  if (str == null) return null;
+  const m = String(str).match(/([+-]?[\d.]+)\s*(ns|us|µs|ms|s)\b/);
+  if (!m) return null;
+  const v = parseFloat(m[1]);
+  const mul = {ns:1, us:1e3, 'µs':1e3, ms:1e6, s:1e9}[m[2]];
+  return v * mul;
+}
+function fmtNs(ns, signed=true){
+  if (ns == null || isNaN(ns)) return '--';
+  const a = Math.abs(ns);
+  let s;
+  if (a >= 1e9) s = (a/1e9).toFixed(2) + ' 秒';
+  else if (a >= 1e6) s = (a/1e6).toFixed(2) + ' 毫秒';
+  else if (a >= 1e3) s = (a/1e3).toFixed(2) + ' 微秒';
+  else s = a.toFixed(0) + ' 纳秒';
+  if (!signed) return s;
+  return (ns < 0 ? '-' : '+') + s;
+}
+function fmtChronyTime(txt, withFastSlow){
+  if (!txt) return '--';
+  const m = String(txt).match(/([+-]?[\d.]+)\s*seconds?(\s+(fast|slow))?/);
+  if (!m) return txt;
+  const ns = parseFloat(m[1]) * 1e9;
+  if (Math.abs(ns) < 0.5) return '已对齐（误差 0）';
+  let s = fmtNs(ns).replace(/^\+/, '');
+  if (withFastSlow && m[3]) s += (m[3] === 'fast' ? '（快）' : '（慢）');
+  return s;
+}
+function parseSample(sample){
+  if (!sample) return {off:null, err:null};
+  const s = String(sample);
+  const parts = s.split('+/-');
+  const off = parseUnitNs(parts[0].split('[')[0]) ?? parseUnitNs(parts[0]);
+  const err = parts[1] ? parseUnitNs(parts[1]) : null;
+  return {off, err};
+}
+function fmtFreq(txt){
+  if (!txt) return '--';
+  const m = String(txt).match(/([+-]?[\d.]+)\s*ppm(?:\s+(fast|slow))?/);
+  if (!m) return txt;
+  const ppm = parseFloat(m[1]);
+  const perDay = Math.abs(ppm) * 0.0864;
+  const dir = m[2] === 'slow' ? '慢' : (m[2] === 'fast' ? '快' : (ppm >= 0 ? '快' : '慢'));
+  return `${dir} ${Math.abs(ppm).toFixed(2)} ppm（时钟每天约${dir} ${perDay.toFixed(2)} 秒）`;
+}
+function fmtInterval(txt){
+  if (!txt) return '--';
+  const m = String(txt).match(/([\d.]+)\s*seconds?/);
+  return m ? `每 ${parseFloat(m[1]).toFixed(0)} 秒` : txt;
+}
+function fmtUptime(s){
+  if (s == null) return '--';
+  const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60), ss = s%60;
+  return (d? d+' 天 ':'') + h + ' 小时 ' + m + ' 分 ' + ss + ' 秒';
+}
+function fmtBytes(n){ if (n == null) return '--'; if (n < 1024) return n + ' B'; if (n < 1048576) return (n/1024).toFixed(1) + ' KB'; if (n < 1073741824) return (n/1048576).toFixed(1) + ' MB'; return (n/1073741824).toFixed(2) + ' GB'; }
+function fmtSecs(s){
+  if (s == null) return '--';
+  if (s < 60) return s + ' 秒';
+  if (s < 3600) return Math.floor(s/60) + ' 分 ' + (s%60) + ' 秒';
+  return Math.floor(s/3600) + ' 小时 ' + Math.floor(s%3600/60) + ' 分';
+}
+const GNSS = {0:'GPS', 1:'SBAS', 2:'伽利略', 3:'北斗', 4:'IMES', 5:'QZSS', 6:'GLONASS'};
+function gnssName(id){ return GNSS[id] ?? ('系统' + id); }
+const SENSOR_NAMES = {gpu_thermal:'GPU 核心温度', ve_thermal:'视频解码引擎温度', ddr_thermal:'内存（DDR）温度', cpu_thermal:'CPU 温度', sht3x:'SHT30 温湿度', ds3231:'DS3231 芯片温度'};
+function sensorLabel(n){ return SENSOR_NAMES[n] || n; }
+
+/* ---------- 服务器同步时钟（每秒走字） ---------- */
+let clk = {ok: false, skew: 0, tzoff: 0};
+const pad2 = n => String(n).padStart(2, '0');
+function tickClock(){
+  if (!clk.ok) return;
+  const w = new Date(Date.now() + clk.skew + clk.tzoff);
+  $('clocktime').textContent = `${pad2(w.getUTCHours())}:${pad2(w.getUTCMinutes())}:${pad2(w.getUTCSeconds())}`;
+}
+setInterval(tickClock, 200);
+function fmtGpsTime(iso){
+  if (!iso) return '--';
+  const t = Date.parse(iso);
+  if (isNaN(t)) return iso;
+  const utcStr = iso.slice(11, 19);
+  if (clk.ok) {
+    const w = new Date(t + clk.tzoff);
+    return `${w.getUTCFullYear()}-${pad2(w.getUTCMonth()+1)}-${pad2(w.getUTCDate())} ${pad2(w.getUTCHours())}:${pad2(w.getUTCMinutes())}:${pad2(w.getUTCSeconds())}（本地）· UTC ${utcStr}`;
+  }
+  return `UTC ${utcStr}`;
+}
+
+/* ---------- 渲染 ---------- */
+let lastStatus = null, zonesLoaded = false, tzInit = false;
+let apCfg = null, apDirty = false;
+
+function pill(text, cls){ return `<span class="pill ${cls||''}">${esc(text)}</span>`; }
+function row(k, v){ return `<div class="k">${k}</div><div class="v">${v}</div>`; }
+
+function render(d){
+  lastStatus = d;
+  const sys = d.system || {};
+  const ch = d.chrony || {};
+  const gps = d.gps || {};
+  const pps = d.pps || {};
+  const svc = d.services || {};
+  const apOn = svc.create_ap === 'active';
+
+  const refId = ch.reference_id || '';
+  const refIsPps = /PPS/i.test(refId);
+  const refIpMatch = refId.match(/\(([\d.]+)\)/);
+  const refIp = refIpMatch ? refIpMatch[1] : (/^\d+\.\d+\.\d+\.\d+$/.test(refId) ? refId : '');
+  const refIsNet = !refIsPps && !!refIp;
+
+  $('title').textContent = (sys.hostname || 'OrangePi') + ' · GPS 授时服务器';
+  const utcMs = Date.parse(sys.now_utc || '');
+  const localAsUtcMs = Date.parse((sys.now_local || '').replace(' ', 'T') + 'Z');
+  if (!isNaN(utcMs) && !isNaN(localAsUtcMs)) {
+    clk.skew = utcMs - Date.now();
+    clk.tzoff = localAsUtcMs - utcMs;
+    clk.ok = true;
+  }
+  tickClock();
+  $('clocktz').textContent = [sys.tz_abbr, sys.tz_offset, sys.tz_mode === 'auto' ? '自动时区' : ''].filter(Boolean).join(' · ');
+  $('subl').textContent = `本地日期 ${(sys.now_local || '--').slice(0, 10)} · UTC ${(sys.now_utc || '--').slice(11, 19)} · 时区 ${sys.tz || '--'} · 已运行 ${fmtUptime(sys.uptime_s)}`;
+
+  let p = [];
+  if (refIsPps) p.push(pill('授时：GPS 秒脉冲已锁定', 'ok'));
+  else if (refIsNet) p.push(pill('授时：互联网 NTP 兜底', 'warn'));
+  else if (ch.ok) p.push(pill('授时：' + (refId ? '使用其他时间源' : '未就绪'), 'warn'));
+  else p.push(pill('授时：服务异常', 'bad'));
+  if (gps.fix) p.push(pill(`GPS：已定位（${gps.sats_used ?? '?'} 颗卫星参与）`, 'ok'));
+  else p.push(pill('GPS：未定位', 'bad'));
+  if (pps.ok && pps.age < 2.5) p.push(pill('秒脉冲正常', 'ok'));
+  else if (pps.ok) p.push(pill('秒脉冲中断', 'warn'));
+  p.push(apOn ? pill('WiFi 热点运行中', 'ok') : pill('WiFi 热点未运行', 'bad'));
+  $('pills').innerHTML = p.join('');
+
+  /* 时间校准 */
+  if (refIsPps) {
+    $('ntp-big').innerHTML = `<span class="ok">GPS 秒脉冲 (PPS) 已锁定</span> <small>最高精度</small>`;
+  } else if (refIsNet) {
+    $('ntp-big').innerHTML = `<span class="warn">互联网 NTP 服务器（备用）</span> <small>${esc(refIp)}</small>`;
+  } else if (ch.ok) {
+    $('ntp-big').innerHTML = `<span class="warn">使用其他时间源</span> <small>${esc(refId.replace(/^[0-9a-fA-F]{8}\s*/, '') || refId || '--')}</small>`;
+  } else {
+    $('ntp-big').innerHTML = `<span class="bad">时间校准服务异常</span>`;
+  }
+  const srcVal = refIsPps ? 'GPS 卫星 + 每秒硬件秒脉冲（最高精度）' : (refIsNet ? `互联网 NTP 服务器 ${refIp}（GPS 未就绪时的备用）` : (ch.ok ? refId : '--'));
+  $('ntp-rows').innerHTML = [
+    row('授时来源', esc(srcVal)),
+    row('本机时间偏差', esc(fmtChronyTime(ch.system_time, true))),
+    row('最近校准误差', esc(ch.last_offset ? fmtChronyTime(ch.last_offset, false) : '--')),
+    row('误差波动（RMS）', esc(ch.rms_offset ? fmtChronyTime(ch.rms_offset, false) : '--')),
+    row('时钟走时速度', esc(fmtFreq(ch.frequency))),
+    row('校准间隔', esc(fmtInterval(ch.update_interval))),
+  ].join('');
+  if (refIsPps) {
+    $('ntp-hint').innerHTML = '说明：GPS 模块每秒发出一个精确脉冲（PPS），系统用它把时钟误差校正到微秒级（1 秒 = 1,000,000 微秒）。'
+      + (ch.leap_status ? ` 当前状态：${esc(ch.leap_status)}。` : '');
+  } else if (refIsNet) {
+    $('ntp-hint').innerHTML = '注意：当前没有用上 GPS 秒脉冲（可能 GPS 未定位/信号弱，或刚重启还在校准），系统自动用互联网 NTP 服务器临时对时（精度约毫秒级）；GPS 定位恢复后会自动切回微秒级的 GPS 秒脉冲。';
+  } else {
+    $('ntp-hint').innerHTML = '当前时间源状态异常或正在同步中，请稍等或查看高级数据。';
+  }
+
+  const srcName = s => s.name === 'PPS' ? 'GPS 秒脉冲 (PPS)' : (s.name === 'NMEA' ? 'GPS 串口报文 (NMEA)' : '网络服务器 ' + s.name);
+  const stateLabel = st => ({'*':'使用中','+':'参考','-':'备用','?':'未就绪','x':'异常','~':'不稳定'}[st] || st);
+  const stateCls = st => (st === '*' ? 'ok' : (st === '?' || st === 'x' ? 'bad' : ''));
+  $('src-body').innerHTML = (d.sources || []).map(s => {
+    const smp = parseSample(s.sample);
+    return `<tr><td>${esc(srcName(s))}</td><td class="${stateCls(s.state)}">${esc(stateLabel(s.state))}</td>
+      <td>${smp.off != null ? esc(fmtNs(smp.off)) : '--'}</td>
+      <td>${smp.err != null ? esc(fmtNs(smp.err, false)) : '--'}</td></tr>`;
+  }).join('') || '<tr><td colspan="4" style="color:#8b98a5">无数据</td></tr>';
+
+  /* GPS */
+  if (gps.fix) {
+    $('gps-big').innerHTML = `<span class="ok">已定位</span> <small>${esc(gps.sats_used ?? '?')} 颗卫星参与定位</small>`;
+  } else {
+    $('gps-big').innerHTML = `<span class="bad">未定位</span> <small>${esc(gps.sats_signal ?? 0)} 颗卫星有信号</small>`;
+  }
+  let pos = '--';
+  if (gps.lat != null && gps.lon != null) {
+    const ns = gps.lat >= 0 ? '北纬' : '南纬';
+    const ew = gps.lon >= 0 ? '东经' : '西经';
+    pos = `${ns} ${Math.abs(gps.lat).toFixed(6)}°，${ew} ${Math.abs(gps.lon).toFixed(6)}°`;
+  }
+  let ppsTxt = pps.ok
+    ? (pps.age < 2.5 ? `正常（${pps.age.toFixed(1)} 秒前收到脉冲，累计第 ${pps.seq} 次）` : `已中断（最近一次在 ${fmtSecs(Math.round(pps.age))}前）`)
+    : '--';
+  $('gps-rows').innerHTML = [
+    row('位置', esc(pos)),
+    row('海拔', gps.alt != null ? esc(Number(gps.alt).toFixed(1)) + ' 米' : '--'),
+    row('移动速度', gps.speed != null ? esc(Number(gps.speed).toFixed(2)) + ' 米/秒' : '--'),
+    row('定位时间', esc(fmtGpsTime(gps.time))),
+    row('秒脉冲 (PPS)', esc(ppsTxt)),
+    row('卫星', `参与定位 ${esc(gps.sats_used ?? 0)} 颗 · 有信号 ${esc(gps.sats_signal ?? 0)} 颗`),
+  ].join('');
+  $('gps-hint').innerHTML = gps.fix
+    ? '已获得有效定位，时间校准以 GPS 秒脉冲为准。'
+    : '尚未定位（室内信号弱时需要靠近窗户/室外并等待几分钟）。';
+
+  const sats = gps.sats || [];
+  const usedSats = sats.filter(s => s.used);
+  const groups = {};
+  sats.filter(s => (s.ss || 0) > 0).forEach(s => {
+    const g = gnssName(s.gnssid ?? 0);
+    (groups[g] = groups[g] || []).push(s);
+  });
+  let satHtml = '';
+  if (usedSats.length) {
+    satHtml += `<div class="satgroup"><h3>正在参与定位的卫星（${usedSats.length} 颗）</h3><div class="chips">` +
+      usedSats.map(s => `<span class="chip used">${esc(gnssName(s.gnssid ?? 0))} ${esc(s.prn)} 号 · 信号 ${esc(s.ss ?? '-')}dB · 仰角 ${esc(s.el ?? '-')}°</span>`).join('') +
+      '</div></div>';
+  }
+  const others = Object.keys(groups).map(g => {
+    const list = groups[g].filter(s => !s.used);
+    if (!list.length) return '';
+    return `<div class="satgroup"><h3>${esc(g)}（${list.length} 颗）</h3><div class="chips">` +
+      list.map(s => `<span class="chip dim">${esc(s.prn)} 号 · ${esc(s.ss ?? '-')}dB · 仰角 ${esc(s.el ?? '-')}°</span>`).join('') +
+      '</div></div>';
+  }).join('');
+  if (!satHtml && !others) satHtml = '<div class="hint" style="margin-top:6px">暂无卫星数据</div>';
+  $('sat-groups').innerHTML = satHtml + others;
+  $('gps-sum').textContent = `全部有信号卫星（${gps.sats_signal ?? 0} 颗）与明细`;
+
+  /* 硬件与传感器 */
+  const rtc = d.rtc || {};
+  const ds = rtc.rtc1 || rtc.rtc0 || {};
+  const smap = {};
+  (d.sensors || []).forEach(s => smap[s.name] = s);
+  const sht = smap.sht3x;
+  const dsTemp = smap.ds3231;
+  const cpu = smap.cpu_thermal || smap.gpu_thermal;
+  const rtcTxt = ds.date ? `${ds.date} ${ds.time} UTC` + (ds.local ? `（本地 ${ds.local}）` : '') : '--';
+  $('hw-rows').innerHTML = [
+    row('室内温湿度<br><span style="font-size:11px;color:#6b7885">SHT30</span>', sht && sht.temp_c != null ? `${esc(sht.temp_c.toFixed(1))} °C · 湿度 ${esc((sht.humidity ?? 0).toFixed(0))}%` : '--'),
+    row('CPU 温度', cpu && cpu.temp_c != null ? esc(cpu.temp_c.toFixed(1)) + ' °C' : '--'),
+    row('RTC 芯片温度', dsTemp && dsTemp.temp_c != null ? esc(dsTemp.temp_c.toFixed(1)) + ' °C' : '--'),
+    row('硬件时钟<br><span style="font-size:11px;color:#6b7885">DS3231</span>', esc(rtcTxt)),
+  ].join('');
+  $('temp-rows').innerHTML = (d.sensors || []).filter(s => s.temp_c != null && !['sht3x','ds3231','cpu_thermal'].includes(s.name))
+    .map(s => row(sensorLabel(s.name), esc(s.temp_c.toFixed(1)) + ' °C')).join('') || '<div class="k">无</div>';
+
+  /* 服务 */
+  const svcNames = {chrony:'时间校准 chrony', gpsd:'GPS 服务', create_ap:'WiFi 热点', 'ntpbox-web':'网页服务'};
+  $('svc-pills').innerHTML = Object.keys(svcNames).map(k =>
+    pill(svcNames[k] + (svc[k] === 'active' ? ' 正常' : ' 异常'), svc[k] === 'active' ? 'ok' : 'bad')).join('');
+
+  /* 热点状态 + 客户端 */
+  if (!apCfg) $('ap-status').innerHTML = '热点状态加载中…';
+  renderClients(d.clients || []);
+
+  /* 时区下拉初始化 */
+  if (zonesLoaded && !tzInit && sys.tz) {
+    const want = sys.tz_mode === 'auto' ? 'auto' : sys.tz;
+    if ([...$('tzs').options].some(o => o.value === want)) {
+      $('tzs').value = want;
+    }
+    tzInit = true;
+  }
+}
+
+function renderClients(clients){
+  $('cli-sum').textContent = `已连接设备（${clients.length} 台）`;
+  $('cli-body').innerHTML = clients.length ? clients.map(c => {
+    let sig = '--';
+    if (c.signal_dbm != null) {
+      const pct = Math.max(0, Math.min(100, Math.round(2 * (c.signal_dbm + 100))));
+      sig = `${pct}%（${c.signal_dbm} dBm）`;
+    }
+    const traffic = (c.tx_bytes != null || c.rx_bytes != null)
+      ? `↑ ${fmtBytes(c.tx_bytes)} / ↓ ${fmtBytes(c.rx_bytes)}` : '--';
+    return `<tr><td>${esc(c.hostname || '未知设备')}<br><span style="font-size:11px;color:#6b7885">${esc(c.mac)}</span></td>
+      <td>${esc(c.ip || '--')}</td><td>${esc(sig)}</td><td>${esc(traffic)}</td>
+      <td>${c.connected_s != null ? esc(fmtSecs(c.connected_s)) : '--'}</td></tr>`;
+  }).join('') : '<tr><td colspan="5" style="color:#8b98a5">暂无设备连接</td></tr>';
+}
+
+/* ---------- 热点设置 ---------- */
+let apChannels = {'2.4': [], '5': []};
+
+function fillChannels(band, selected){
+  const list = apChannels[band] || [];
+  $('f-channel').innerHTML = list.map(ch => `<option value="${ch}">信道 ${ch}${ch === 1 || ch === 36 ? '（常用）' : ''}</option>`).join('');
+  if (selected != null && list.includes(Number(selected))) $('f-channel').value = String(selected);
+}
+
+function applyApInfo(info){
+  apChannels = info.channels || apChannels;
+  const c = info.config || {};
+  const rt = info.runtime || {};
+  $('f-band').innerHTML = `<option value="2.4">2.4GHz</option>` + ((apChannels['5'] || []).length ? '<option value="5">5GHz</option>' : '');
+  $('f-ssid').value = c.ssid || '';
+  $('f-pass').value = c.passphrase || '';
+  $('f-band').value = c.band || '2.4';
+  fillChannels($('f-band').value, c.channel);
+  $('f-gw').value = c.gateway || '';
+  $('f-ds').value = c.dhcp_start || '';
+  $('f-de').value = c.dhcp_end || '';
+  $('f-lease').value = c.lease_h || 24;
+  apCfg = c;
+  apDirty = false;
+  const bandTxt = rt.band ? rt.band + 'GHz' : '';
+  const chTxt = rt.channel != null ? ('信道 ' + rt.channel) : '';
+  if (rt.running) {
+    $('ap-status').innerHTML = `<span class="ok">● 运行中</span> · ${esc(rt.ssid || c.ssid || '')} · ${esc(bandTxt)} ${esc(chTxt)} · ` +
+      `管理地址 <b>http://${esc(rt.ip || c.gateway)}</b> · 已连接 ${esc((rt.clients || []).length)} 台设备`;
+    $('ap-note').textContent = `当前热点地址 http://${rt.ip || c.gateway}`;
+  } else {
+    $('ap-status').innerHTML = `<span class="bad">● 未运行</span>`;
+    $('ap-note').textContent = '';
+  }
+}
+
+async function refreshAp(){
+  try {
+    const r = await fetch('/api/ap', {cache: 'no-store'});
+    if (!r.ok) return;
+    const info = await r.json();
+    if (!apDirty) applyApInfo(info);
+    else {
+      const rt = info.runtime || {};
+      if (rt.running) {
+        $('ap-status').innerHTML = `<span class="ok">● 运行中</span> · ${esc(rt.ssid || '')} · ${esc(rt.band ? rt.band + 'GHz' : '')} ${rt.channel != null ? '信道 ' + rt.channel : ''} · 管理地址 <b>http://${esc(rt.ip || '')}</b>`;
+      } else {
+        $('ap-status').innerHTML = `<span class="bad">● 未运行</span>`;
+      }
+    }
+    apChannels = info.channels || apChannels;
+  } catch (e) {}
+}
+
+$('f-band').addEventListener('change', () => {
+  fillChannels($('f-band').value, null);
+  const g = apCfg && apCfg.gateway ? apCfg.gateway : '192.168.12.1';
+  const prefix = g.split('.').slice(0,3).join('.');
+  if (apCfg && apCfg.band !== $('f-band').value) {
+    /* 保留用户 IP 设置，只更新时间提示 */
+  }
+  $('ap-note').textContent = '本机驱动仅支持 2.4GHz 热点';
+});
+['f-ssid','f-pass','f-channel','f-gw','f-ds','f-de','f-lease'].forEach(id =>
+  $(id).addEventListener('input', () => { apDirty = true; }));
+
+$('apform').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const btn = $('ap-save');
+  btn.disabled = true;
+  $('apmsg').className = 'msg';
+  $('apmsg').textContent = '正在应用并重启热点（约 5~15 秒）…';
+  const payload = {
+    ssid: $('f-ssid').value.trim(),
+    passphrase: $('f-pass').value,
+    band: $('f-band').value,
+    channel: $('f-channel').value,
+    gateway: $('f-gw').value.trim(),
+    dhcp_start: $('f-ds').value.trim(),
+    dhcp_end: $('f-de').value.trim(),
+    lease_h: $('f-lease').value,
+  };
+  try {
+    const r = await fetch('/api/ap_settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    const j = await r.json();
+    if (j.ok) {
+      $('apmsg').className = 'msg ok';
+      $('apmsg').textContent = '✔ ' + j.message;
+      apDirty = false;
+      tzInit = tzInit;
+      refreshAp();
+    } else {
+      $('apmsg').className = 'msg bad';
+      $('apmsg').textContent = '✘ ' + (j.error || '保存失败') + (j.log ? '：' + j.log.split('\n').slice(-2).join(' | ') : '');
+    }
+  } catch (e) {
+    $('apmsg').className = 'msg ok';
+    $('apmsg').textContent = '已提交，热点重启中（若你是通过热点访问，页面稍后会自动恢复；网关 IP 改了的话请用新 IP 打开）';
+    apDirty = false;
+    setTimeout(refreshAp, 8000);
+  }
+  btn.disabled = false;
+});
+
+/* ---------- 时区 ---------- */
+async function loadZones(){
+  try {
+    const r = await fetch('/api/timezones', {cache: 'no-store'});
+    const zones = await r.json();
+    const common = ['Asia/Shanghai','Asia/Hong_Kong','Asia/Taipei','Asia/Tokyo','Asia/Seoul','Asia/Singapore','UTC','Europe/London','Europe/Berlin','America/New_York','America/Los_Angeles'];
+    const byId = Object.fromEntries(zones.map(z => [z.id, z]));
+    let html = '<option value="auto">自动（根据 GPS 定位）</option>';
+    const commonZones = common.filter(id => byId[id]);
+    if (commonZones.length) {
+      html += '<optgroup label="常用">' + commonZones.map(id => `<option value="${esc(id)}">${esc(id)}（${esc(byId[id].offset)}）</option>`).join('') + '</optgroup>';
+    }
+    const rest = zones.filter(z => !common.includes(z.id)).sort((a,b) => a.offset.localeCompare(b.offset) || a.id.localeCompare(b.id));
+    html += '<optgroup label="全部时区">' + rest.map(z => `<option value="${esc(z.id)}">${esc(z.id)}（${esc(z.offset)}）${z.comment ? ' · ' + esc(z.comment) : ''}</option>`).join('') + '</optgroup>';
+    $('tzs').innerHTML = html;
+    zonesLoaded = true;
+    if (lastStatus && lastStatus.system && lastStatus.system.tz && !tzInit) {
+      const want = lastStatus.system.tz_mode === 'auto' ? 'auto' : lastStatus.system.tz;
+      if ([...$('tzs').options].some(o => o.value === want)) $('tzs').value = want;
+      tzInit = true;
+    }
+  } catch (e) {}
+}
+
+$('tzb').addEventListener('click', async () => {
+  const tz = $('tzs').value;
+  if (!tz) return;
+  $('tzb').disabled = true;
+  $('tzmsg').className = 'msg';
+  $('tzmsg').textContent = '设置中…';
+  try {
+    const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'set_timezone', tz})});
+    const j = await r.json();
+    $('tzmsg').className = 'msg ' + (j.ok ? 'ok' : 'bad');
+    $('tzmsg').textContent = j.ok ? ('✔ ' + (j.message || '已设置')) : ('✘ ' + (j.message || j.error || '失败'));
+  } catch (e) {
+    $('tzmsg').className = 'msg bad';
+    $('tzmsg').textContent = '✘ ' + e.message;
+  }
+  $('tzb').disabled = false;
+  refresh();
+});
+
+/* ---------- 维护操作 ---------- */
+async function act(name){
+  const btns = document.querySelectorAll('.btnrow button');
+  btns.forEach(b => b.disabled = true);
+  $('msg').className = 'msg';
+  $('msg').textContent = '执行中…';
+  try {
+    const r = await fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: name})});
+    const j = await r.json();
+    $('msg').className = 'msg ' + (j.ok ? 'ok' : 'bad');
+    $('msg').textContent = (j.ok ? '✔ 成功' : '✘ 失败') + (j.output ? '：' + j.output : '');
+  } catch (e) {
+    $('msg').className = 'msg bad';
+    $('msg').textContent = '✘ ' + e.message;
+  }
+  btns.forEach(b => b.disabled = false);
+  refresh();
+}
+
+async function refresh(){
+  try {
+    const r = await fetch('/api/status', {cache: 'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    render(await r.json());
+  } catch (e) {
+    $('subl').textContent = '获取状态失败: ' + e.message;
+  }
+}
+
+loadZones();
+refreshAp();
+refresh();
+setInterval(refresh, 2000);
+setInterval(refreshAp, 5000);
+</script>
+</body>
+</html>
