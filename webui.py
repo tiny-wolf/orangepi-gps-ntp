@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import base64
 import concurrent.futures
+import fcntl
 import glob
 import hashlib
 import hmac
@@ -7,10 +9,15 @@ import ipaddress
 import json
 import math
 import os
+import pty
 import re
 import secrets
+import select
+import signal
 import socket
+import struct
 import subprocess
+import termios
 import threading
 import time
 from datetime import datetime
@@ -1134,48 +1141,149 @@ ACTIONS = {
 }
 
 
-EXEC_CWD = ['/root']
-EXEC_LOCK = threading.Lock()
-EXEC_OUTPUT_LIMIT = 64 * 1024
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
 
-def run_shell(cmd):
-    cmd = (cmd or '').strip()
-    if not cmd:
-        return {'ok': False, 'output': '', 'cwd': EXEC_CWD[0]}
-    with EXEC_LOCK:
-        m = re.match(r'^cd(?:\s+(.*))?$', cmd)
-        if m:
-            target = (m.group(1) or '~').strip().strip('"\'')
-            target = os.path.expanduser(target)
-            path = os.path.normpath(os.path.join(EXEC_CWD[0], target))
-            if os.path.isdir(path):
-                EXEC_CWD[0] = path
-                return {'ok': True, 'output': '', 'cwd': path}
-            return {'ok': False, 'output': 'cd: %s: 没有那个目录\n' % target, 'cwd': EXEC_CWD[0]}
+def _ws_send(sock, data, opcode=2):
+    n = len(data)
+    hdr = bytearray([0x80 | opcode])
+    if n < 126:
+        hdr.append(n)
+    elif n < 65536:
+        hdr.append(126)
+        hdr += struct.pack('>H', n)
+    else:
+        hdr.append(127)
+        hdr += struct.pack('>Q', n)
+    sock.sendall(bytes(hdr) + data)
+
+
+def _ws_parse(buf):
+    if len(buf) < 2:
+        return None
+    b0, b1 = buf[0], buf[1]
+    opcode = b0 & 0x0F
+    masked = b1 & 0x80
+    ln = b1 & 0x7F
+    idx = 2
+    if ln == 126:
+        if len(buf) < 4:
+            return None
+        ln = struct.unpack('>H', bytes(buf[2:4]))[0]
+        idx = 4
+    elif ln == 127:
+        if len(buf) < 10:
+            return None
+        ln = struct.unpack('>Q', bytes(buf[2:10]))[0]
+        idx = 10
+    maskkey = None
+    if masked:
+        if len(buf) < idx + 4:
+            return None
+        maskkey = bytes(buf[idx:idx + 4])
+        idx += 4
+    if len(buf) < idx + ln:
+        return None
+    payload = bytes(buf[idx:idx + ln])
+    if maskkey:
+        payload = bytes(x ^ maskkey[i & 3] for i, x in enumerate(payload))
+    return opcode, payload, idx + ln
+
+
+def ws_terminal(sock):
+    master = slave = None
+    proc = None
+    try:
+        master, slave = pty.openpty()
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
         env = dict(os.environ)
-        env['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
-        env['LANG'] = 'C.UTF-8'
-        try:
-            p = subprocess.run(['/bin/bash', '-c', cmd], cwd=EXEC_CWD[0],
-                               capture_output=True, text=True, timeout=30, env=env)
-            out = (p.stdout or '') + (p.stderr or '')
-            rc = p.returncode
-        except subprocess.TimeoutExpired as e:
-            out = ''
-            for part in (e.stdout, e.stderr):
-                if isinstance(part, bytes):
-                    out += part.decode('utf-8', 'replace')
-                elif part:
-                    out += part
-            out += '\n[命令超时 30 秒，已终止]\n'
-            rc = 124
-        except Exception as e:
-            out = '执行失败: %s\n' % e
-            rc = 1
-        if len(out) > EXEC_OUTPUT_LIMIT:
-            out = out[:EXEC_OUTPUT_LIMIT] + '\n...[输出过长已截断]\n'
-        return {'ok': rc == 0, 'rc': rc, 'output': out, 'cwd': EXEC_CWD[0]}
+        env.update({'TERM': 'xterm-256color', 'LANG': 'C.UTF-8', 'HOME': '/root', 'USER': 'root',
+                    'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                    'PS1': '\\u@\\h:\\w\\$ '})
+        proc = subprocess.Popen(['/bin/bash', '-l'], stdin=slave, stdout=slave, stderr=slave,
+                                preexec_fn=os.setsid, cwd='/root', env=env, close_fds=True)
+        os.close(slave)
+        slave = None
+        buf = bytearray()
+        while True:
+            try:
+                r, _, _ = select.select([sock, master], [], [], 1.0)
+            except (OSError, ValueError):
+                break
+            if master in r:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    data = b''
+                if not data:
+                    break
+                try:
+                    _ws_send(sock, data, 2)
+                except OSError:
+                    break
+            if sock in r:
+                try:
+                    chunk = sock.recv(65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                while True:
+                    fr = _ws_parse(buf)
+                    if fr is None:
+                        break
+                    opcode, payload, used = fr
+                    del buf[:used]
+                    if opcode == 8:
+                        try:
+                            _ws_send(sock, b'', 8)
+                        except OSError:
+                            pass
+                        return
+                    if opcode == 9:
+                        try:
+                            _ws_send(sock, payload, 10)
+                        except OSError:
+                            pass
+                    elif opcode in (1, 2):
+                        if payload[:1] == b'\x00':
+                            try:
+                                j = json.loads(payload[1:].decode('utf-8', 'ignore'))
+                                rows = int(j.get('rows', 30))
+                                cols = int(j.get('cols', 100))
+                                rows = max(2, min(200, rows))
+                                cols = max(10, min(400, cols))
+                                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                            except Exception:
+                                pass
+                        else:
+                            try:
+                                os.write(master, payload)
+                            except OSError:
+                                pass
+    except Exception:
+        pass
+    finally:
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGHUP)
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if master is not None:
+            try:
+                os.close(master)
+            except OSError:
+                pass
+        if slave is not None:
+            try:
+                os.close(slave)
+            except OSError:
+                pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1219,6 +1327,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self._send(200, body, 'text/html; charset=utf-8')
+        elif self.path.startswith('/ws/term'):
+            if not self._auth_user():
+                self._json({'ok': False, 'error': '未登录', 'auth': False}, 401)
+                return
+            key = self.headers.get('Sec-WebSocket-Key', '')
+            if not key:
+                self.send_error(400)
+                return
+            accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+            resp = ('HTTP/1.1 101 Switching Protocols\r\n'
+                    'Upgrade: websocket\r\n'
+                    'Connection: Upgrade\r\n'
+                    'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+            try:
+                self.connection.sendall(resp.encode())
+            except OSError:
+                return
+            self.close_connection = True
+            ws_terminal(self.connection)
+            return
+        elif self.path.startswith('/vendor/'):
+            name = self.path[len('/vendor/'):].split('?')[0]
+            if '/' in name or '\\' in name or '..' in name:
+                self.send_error(404)
+                return
+            try:
+                with open(os.path.join(STATIC, 'vendor', name), 'rb') as f:
+                    body = f.read()
+            except OSError:
+                self.send_error(404)
+                return
+            ctype = 'text/css; charset=utf-8' if name.endswith('.css') else 'application/javascript; charset=utf-8'
+            self._send(200, body, ctype)
         elif self.path.startswith('/api/me'):
             u = self._auth_user()
             self._json({'authenticated': bool(u), 'username': u or ''})
@@ -1289,9 +1430,6 @@ class Handler(BaseHTTPRequestHandler):
             save_auth(a)
             _rotate_secret()
             self._json({'ok': True, 'message': '账户已更新，请重新登录'})
-            return
-        if self.path.startswith('/api/exec'):
-            self._json(run_shell(str(req.get('cmd', ''))))
             return
         if self.path.startswith('/api/ntp_measure'):
             hosts = req.get('hosts') or []

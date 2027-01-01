@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OrangePi GPS 授时服务器</title>
+<link rel="stylesheet" href="/vendor/xterm.css">
 <style>
 :root{--bg:#0b1016;--card:#121a24;--line:#243040;--text:#e8eef4;--muted:#8b98a5;--ok:#3fb950;--warn:#d29922;--err:#f85149;--accent:#58a6ff}
 *{box-sizing:border-box}
@@ -88,6 +89,11 @@ button:disabled{opacity:.5}
 .ntp-item .rtt{margin-left:auto;white-space:nowrap;font-size:12px}
 .ntp-item .rtt.ok{color:#6fdc8c}.ntp-item .rtt.bad{color:#ff9c9c}.ntp-item .rtt.na{color:var(--muted)}
 .ntp-item.sel{border-color:#1f7a43;background:#112a1c}
+.login-btns{display:flex;gap:8px;margin-top:14px}
+.login-btns button{flex:1;margin-top:0;width:auto;padding:10px 8px;font-size:14px}
+.xtermbox{height:520px;background:#0a0f15;border:1px solid #2b3a4d;border-radius:8px;padding:6px;overflow:hidden}
+.xtermbox .xterm{height:100%}
+.xtermbox .xterm-viewport{background:#0a0f15 !important}
 footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
 </style>
 </head>
@@ -105,7 +111,10 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
       <input id="lg-pass" type="password" autocomplete="current-password">
     </div>
     <label class="remember"><input type="checkbox" id="lg-remember"> 记住密码</label>
-    <button id="lg-btn">登录</button>
+    <div class="login-btns">
+      <button id="lg-web" type="button">登录 Web 管理</button>
+      <button id="lg-term-btn" type="button" class="ghost">登录终端</button>
+    </div>
     <div class="msg" id="lg-msg"></div>
   </div>
 </div>
@@ -291,19 +300,16 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
 </div>
 
 <section class="card" id="view-term" style="display:none">
-  <h2>命令行终端（root 权限）</h2>
-  <pre class="termout" id="term-out"></pre>
-  <div class="termin">
-    <span class="ps1" id="term-cwd">#</span>
-    <input id="term-in" class="terminput" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入命令后回车，如 uptime、chronyc tracking、i2cdetect -y 1">
-    <button type="button" id="term-run">执行</button>
-  </div>
-  <div class="hint">命令以 root 身份通过 bash 执行（超时 30 秒）；支持 cd 切换目录；↑/↓ 可浏览历史命令。请谨慎操作。</div>
+  <h2>交互式终端（xterm.js · bash · root）</h2>
+  <div id="xterm" class="xtermbox"></div>
+  <div class="hint">完整 PTY 终端：支持 top / htop / vim / nano、方向键、Tab 补全、Ctrl 组合键等；切换标签或断开后点击「终端」标签可重新连接。</div>
 </section>
 
 <footer>OrangePi Zero 3 · GPS + PPS 授时 · 页面每秒自动刷新</footer>
 </div>
 
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -950,7 +956,8 @@ function startApp(){
   setInterval(refresh, 1000);
   setInterval(refreshAp, 1000);
 }
-async function doLogin(){
+async function doLogin(mode){
+  mode = mode || 'web';
   const u = $('lg-user').value.trim(), p = $('lg-pass').value;
   $('lg-msg').textContent = '登录中…';
   try {
@@ -965,6 +972,7 @@ async function doLogin(){
       showMain();
       startApp();
       refresh(); refreshAp();
+      showTab(mode === 'term' ? 'term' : 'mon');
     } else {
       $('lg-msg').textContent = j.error || '用户名或密码错误';
     }
@@ -975,12 +983,14 @@ async function doLogin(){
 async function doLogout(){
   try { await fetch('/api/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); } catch (e) {}
   appStarted = false;
+  if (termWs) { try { termWs.close(); } catch (e) {} termWs = null; }
   $('lg-pass').value = '';
   showLogin('已退出登录');
 }
-$('lg-btn').addEventListener('click', doLogin);
-$('lg-pass').addEventListener('keydown', ev => { if (ev.key === 'Enter') doLogin(); });
-$('lg-user').addEventListener('keydown', ev => { if (ev.key === 'Enter') doLogin(); });
+$('lg-web').addEventListener('click', () => doLogin('web'));
+$('lg-term-btn').addEventListener('click', () => doLogin('term'));
+$('lg-pass').addEventListener('keydown', ev => { if (ev.key === 'Enter') doLogin('web'); });
+$('lg-user').addEventListener('keydown', ev => { if (ev.key === 'Enter') doLogin('web'); });
 function loadSavedCred(){
   try {
     const c = JSON.parse(localStorage.getItem('ntpbox_cred') || 'null');
@@ -1020,52 +1030,73 @@ $('accform').addEventListener('submit', async ev => {
   }
 });
 
-/* ---------- 终端 ---------- */
-let termHist = [], termIdx = -1, termCwd = '/root';
-function termPrint(text){
-  const out = $('term-out');
-  out.textContent += text;
-  out.scrollTop = out.scrollHeight;
+/* ---------- 交互式终端（xterm.js + PTY over WebSocket） ---------- */
+let termObj = null, termFit = null, termWs = null;
+function termSendSize(){
+  if (termWs && termWs.readyState === 1 && termObj) {
+    termWs.send('\x00' + JSON.stringify({rows: termObj.rows, cols: termObj.cols}));
+  }
+}
+function termConnect(){
+  if (!window.Terminal) { alert('xterm.js 未加载'); return; }
+  if (!termObj) {
+    termObj = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'Consolas, "Courier New", monospace',
+      scrollback: 3000,
+      theme: {background: '#0a0f15', foreground: '#c9d6e2', cursor: '#6fdc8c'}
+    });
+    termFit = new FitAddon.FitAddon();
+    termObj.loadAddon(termFit);
+    termObj.open(document.getElementById('xterm'));
+    termObj.onData(d => { if (termWs && termWs.readyState === 1) termWs.send(d); });
+    termObj.onResize(sz => { if (termWs && termWs.readyState === 1) termWs.send('\x00' + JSON.stringify({rows: sz.rows, cols: sz.cols})); });
+    window.addEventListener('resize', () => {
+      if ($('view-term').style.display !== 'none' && termFit) {
+        try { termFit.fit(); } catch (e) {}
+        termSendSize();
+      }
+    });
+  }
+  try { termFit.fit(); } catch (e) {}
+  if (termWs && (termWs.readyState === 0 || termWs.readyState === 1)) {
+    termSendSize();
+    termObj.focus();
+    return;
+  }
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const ws = new WebSocket(proto + location.host + '/ws/term');
+  ws.binaryType = 'arraybuffer';
+  termWs = ws;
+  ws.onopen = () => {
+    termObj.writeln('\x1b[32m已连接到 ' + location.host + ' (bash / root)\x1b[0m');
+    try { termFit.fit(); } catch (e) {}
+    termSendSize();
+    termObj.focus();
+  };
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string') termObj.write(ev.data);
+    else termObj.write(new Uint8Array(ev.data));
+  };
+  ws.onclose = () => {
+    termObj.writeln('\r\n\x1b[33m[连接已断开，点击「终端」标签可重新连接]\x1b[0m');
+  };
 }
 function showTab(t){
   $('view-mon').style.display = t === 'mon' ? '' : 'none';
   $('view-term').style.display = t === 'term' ? '' : 'none';
   $('tab-mon').classList.toggle('active', t === 'mon');
   $('tab-term').classList.toggle('active', t === 'term');
-  if (t === 'term') $('term-in').focus();
-}
-async function runTerm(){
-  const inp = $('term-in');
-  const cmd = inp.value.trim();
-  if (!cmd) return;
-  termHist.push(cmd); termIdx = termHist.length;
-  termPrint((termCwd === '/root' ? '~' : termCwd) + '# ' + cmd + '\n');
-  inp.value = '';
-  try {
-    const r = await fetch('/api/exec', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cmd})});
-    if (r.status === 401) { showLogin('登录已过期，请重新登录'); return; }
-    const j = await r.json();
-    if (j.cwd) termCwd = j.cwd;
-    $('term-cwd').textContent = termCwd === '/root' ? '~#' : termCwd + '#';
-    if (j.output) termPrint(j.output + (j.output.endsWith('\n') ? '' : '\n'));
-    if (j.error) termPrint('✘ ' + j.error + '\n');
-  } catch (e) {
-    termPrint('请求失败: ' + e.message + '\n');
+  if (t === 'term') {
+    termConnect();
+    setTimeout(() => {
+      try { termFit.fit(); } catch (e) {}
+      termSendSize();
+      if (termObj) termObj.focus();
+    }, 150);
   }
-  $('term-in').focus();
 }
-$('term-run').addEventListener('click', runTerm);
-$('term-in').addEventListener('keydown', ev => {
-  if (ev.key === 'Enter') { ev.preventDefault(); runTerm(); }
-  else if (ev.key === 'ArrowUp') {
-    if (termHist.length && termIdx > 0) { termIdx--; $('term-in').value = termHist[termIdx]; ev.preventDefault(); }
-  } else if (ev.key === 'ArrowDown') {
-    if (termIdx < termHist.length - 1) { termIdx++; $('term-in').value = termHist[termIdx]; }
-    else { termIdx = termHist.length; $('term-in').value = ''; }
-    ev.preventDefault();
-  }
-});
-termPrint('OrangePi GPS NTP 服务器终端（bash / root）\n输入命令后回车执行；\u2191/\u2193 浏览历史；支持 cd 切换目录。\n\n');
 
 (async function init(){
   const saved = loadSavedCred();

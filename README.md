@@ -164,12 +164,12 @@ docs/                          README 截图
 6. **客户端冗余**：客户端 NTP 列表同时填 `192.168.50.182` 与一个公共 NTP，避免单点。
 7. **监控**：页面/chorny tracking 定期查看；可加 PPS 断流告警（停跳超过 N 秒时通知）。
 
-## Web 终端
+## Web 终端（xterm.js + WebSocket PTY）
 
-登录后顶部「终端」标签页提供 root 权限命令行终端：
-- `POST /api/exec`（需登录认证）以 bash 执行命令，30 秒超时，输出上限 64 KB
-- 支持 `cd` 切换目录（服务端保持当前目录）、↑/↓ 历史命令
-- 仅登录会话可用，与状态监控页共用认证与 Cookie
+- 登录页可**选择「登录 Web 管理」或「登录终端」**（同一套账户密码）；登录后也可在顶部「状态监控 / 终端」标签间切换
+- 终端为完整 PTY 交互终端（xterm.js 前端 + 后端 `/ws/term` WebSocket），支持 top/htop/vim/nano、方向键、Tab 补全、Ctrl 组合键、窗口自适应（resize）
+- WebSocket 握手复用登录 Cookie 认证，未登录返回 401
+- 前端资源（xterm.js 5.5.0 + addon-fit）随项目打包于 `static/vendor/`，离线可用
 
 ## OLED 显示屏（SSD1306 128×64，I²C）
 
