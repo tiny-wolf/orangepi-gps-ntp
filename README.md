@@ -190,8 +190,8 @@ docs/                          README 截图
 ## WiFi 定时重启
 
 - `wifi-restart.timer` + `wifi-restart.service`：每天 04:30 执行 `systemctl restart create_ap`
-- 修改时间：编辑 `/etc/systemd/system/wifi-restart.timer` 的 `OnCalendar=` 后 `systemctl daemon-reload`
-- 查看：`systemctl list-timers wifi-restart.timer`
+- Web 面板「WiFi 热点 → WiFi 定时重启」可直接设置每日重启时间（HH:MM）、启用/关闭，并显示下次重启时间（写入 `/etc/systemd/system/wifi-restart.timer` 并热重载）
+- 也可手工编辑该 timer 文件的 `OnCalendar=` 后 `systemctl daemon-reload`；查看：`systemctl list-timers wifi-restart.timer`
 
 ## 硬件看门狗
 

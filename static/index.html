@@ -213,6 +213,16 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
         </table>
       </div>
     </details>
+    <details>
+      <summary>WiFi 定时重启</summary>
+      <div class="rows" style="margin-top:8px">
+        <div class="k">每日重启时间</div>
+        <div class="v"><span class="account-line"><input type="time" id="wr-time" style="width:110px"> <label class="remember" style="margin:0"><input type="checkbox" id="wr-enabled"> 启用</label></span></div>
+        <div class="k">下次重启</div><div class="v" id="wr-next">--</div>
+      </div>
+      <div class="btnrow" style="margin-top:8px"><button type="button" id="wr-save">保存定时重启</button></div>
+      <div class="msg" id="wr-msg"></div>
+    </details>
   </section>
 
   <section class="card">
@@ -783,6 +793,41 @@ async function refresh(){
   }
 }
 
+/* ---------- WiFi 定时重启 ---------- */
+async function loadWifiReset(){
+  try {
+    const r = await fetch('/api/wifi_reset', {cache: 'no-store'});
+    if (!r.ok) return;
+    const d = await r.json();
+    $('wr-time').value = d.time || '04:30';
+    $('wr-enabled').checked = !!d.enabled;
+    $('wr-next').textContent = d.enabled ? (d.next || '--') : '未启用';
+  } catch (e) {}
+}
+$('wr-save').addEventListener('click', async () => {
+  const time = $('wr-time').value;
+  const enabled = $('wr-enabled').checked;
+  if (!time) { $('wr-msg').className = 'msg bad'; $('wr-msg').textContent = '请选择时间'; return; }
+  $('wr-msg').className = 'msg'; $('wr-msg').textContent = '保存中…';
+  try {
+    const r = await fetch('/api/wifi_reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled, time})});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); return; }
+    const d = await r.json();
+    if (d.ok) {
+      $('wr-msg').className = 'msg ok'; $('wr-msg').textContent = '✔ ' + (d.message || '已保存');
+      if (d.state) {
+        $('wr-time').value = d.state.time;
+        $('wr-enabled').checked = !!d.state.enabled;
+        $('wr-next').textContent = d.state.enabled ? (d.state.next || '--') : '未启用';
+      }
+    } else {
+      $('wr-msg').className = 'msg bad'; $('wr-msg').textContent = '✘ ' + (d.error || '保存失败');
+    }
+  } catch (e) {
+    $('wr-msg').className = 'msg bad'; $('wr-msg').textContent = '✘ ' + e.message;
+  }
+});
+
 /* ---------- 网络 NTP 源 ---------- */
 let ntpState = null, ntpSel = [], ntpEditing = false, ntpBusy = false;
 function renderNtp(d){
@@ -901,6 +946,7 @@ function startApp(){
   refreshAp();
   refresh();
   loadNtpSources();
+  loadWifiReset();
   setInterval(refresh, 1000);
   setInterval(refreshAp, 1000);
 }

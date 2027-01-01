@@ -26,6 +26,8 @@ TZ_MODE_FILE = os.path.join(BASE, 'tz_mode')
 TZ_CACHE_FILE = os.path.join(BASE, 'tz_cache.json')
 GEO_CACHE_FILE = os.path.join(BASE, 'geo_cache.json')
 NTP_SOURCE_FILE = os.path.join(BASE, 'ntp_sources.json')
+WIFI_RESET_FILE = os.path.join(BASE, 'wifi_reset.json')
+WIFI_TIMER_FILE = '/etc/systemd/system/wifi-restart.timer'
 SOURCES_DIR = '/etc/chrony/sources.d'
 NTP_SERVERS = [
     ('ntp.aliyun.com', '阿里云 NTP', '中国大陆'),
@@ -861,6 +863,72 @@ def ntp_select(req):
     return {'ok': False, 'error': '参数错误'}
 
 
+def _load_wifi_reset():
+    st = {}
+    try:
+        st = json.loads(read_file(WIFI_RESET_FILE, '{}') or '{}')
+    except ValueError:
+        st = {}
+    if not isinstance(st, dict):
+        st = {}
+    if 'enabled' not in st or 'time' not in st:
+        t = read_file(WIFI_TIMER_FILE)
+        m = re.search(r'OnCalendar=\*-\*-\* (\d{2}:\d{2}):00', t)
+        st.setdefault('time', m.group(1) if m else '04:30')
+        rc, out, _ = run(['systemctl', 'is-enabled', 'wifi-restart.timer'])
+        st.setdefault('enabled', out.strip() == 'enabled')
+    return {'enabled': bool(st.get('enabled')), 'time': st.get('time', '04:30')}
+
+
+def _next_run(time_str):
+    try:
+        hh, mm = [int(x) for x in time_str.split(':')[:2]]
+    except (ValueError, IndexError):
+        return ''
+    now = time.localtime()
+    tgt = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, hh, mm, 0, 0, 0, -1))
+    if tgt <= time.time():
+        tgt += 86400
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(tgt))
+
+
+def wifi_reset_info():
+    st = _load_wifi_reset()
+    st['next'] = _next_run(st['time']) if st['enabled'] else ''
+    return st
+
+
+def save_wifi_reset(enabled, time_str):
+    time_str = str(time_str or '').strip()
+    if not re.match(r'^([01]\d|2[0-3]):[0-5]\d$', time_str):
+        return {'ok': False, 'error': '时间格式需为 HH:MM（00:00~23:59）'}
+    timer = '[Unit]\n' \
+            'Description=Daily WiFi AP restart\n\n' \
+            '[Timer]\n' \
+            f'OnCalendar=*-*-* {time_str}:00\n' \
+            'Persistent=true\n\n' \
+            '[Install]\n' \
+            'WantedBy=timers.target\n'
+    tmp = WIFI_TIMER_FILE + '.new'
+    with open(tmp, 'w') as f:
+        f.write(timer)
+    os.replace(tmp, WIFI_TIMER_FILE)
+    run(['systemctl', 'daemon-reload'])
+    if enabled:
+        run(['systemctl', 'enable', 'wifi-restart.timer'])
+        run(['systemctl', 'restart', 'wifi-restart.timer'])
+        msg = f'已启用 WiFi 每日定时重启：{time_str}'
+    else:
+        run(['systemctl', 'disable', '--now', 'wifi-restart.timer'])
+        msg = '已关闭 WiFi 定时重启'
+    try:
+        with open(WIFI_RESET_FILE, 'w') as f:
+            json.dump({'enabled': bool(enabled), 'time': time_str}, f)
+    except OSError:
+        pass
+    return {'ok': True, 'message': msg, 'state': wifi_reset_info()}
+
+
 def parse_ap_conf():
     conf = {}
     for line in read_file(AP_CONF).splitlines():
@@ -1166,6 +1234,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(ap_info())
             elif self.path.startswith('/api/ntp_sources'):
                 self._json(ntp_sources_info())
+            elif self.path.startswith('/api/wifi_reset'):
+                self._json(wifi_reset_info())
             else:
                 self.send_error(404)
         else:
@@ -1231,6 +1301,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/ntp_select'):
             self._json(ntp_select(req))
+            return
+        if self.path.startswith('/api/wifi_reset'):
+            self._json(save_wifi_reset(bool(req.get('enabled')), str(req.get('time', ''))))
             return
         if self.path.startswith('/api/ap_settings'):
             self._json(save_ap_settings(req))
