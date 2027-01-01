@@ -335,11 +335,14 @@ def gps_info():
             if j.get('tpv'):
                 tpv = j['tpv'][-1]
             if j.get('sky'):
-                sky = j['sky'][-1]
+                cand = j['sky'][-1]
+                if sky is None or len(cand.get('satellites') or []) >= len(sky.get('satellites') or []):
+                    sky = cand
         elif c == 'TPV':
             tpv = j
         elif c == 'SKY':
-            sky = j
+            if sky is None or len(j.get('satellites') or []) >= len(sky.get('satellites') or []):
+                sky = j
     if sky:
         sats = sky.get('satellites') or []
         info['sats'] = [{

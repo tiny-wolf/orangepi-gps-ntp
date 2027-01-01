@@ -110,3 +110,11 @@ allow 192.168.50.0/24
 - webui.py 的 `phy_channels()` 同样兼容小数 MHz。
 - DS3231/SHT30 用 `services/i2c-modules.service`（i2c-1 上 1-0068 / 1-0044）；DS3231 为 `/dev/rtc1`；gpsd 的 pps-ldisc 会额外生成 `/dev/pps1 (serial_82501)`，忽略即可，PPS 用 `/dev/pps0 (pps@0.-1)`。
 - 重启后 `/dev/pps0` 必须存在（否则 chrony 4.6 会 Fatal error 退出）。
+
+## gpsd 3.25 与 u-blox 兼容模块的坑（2027-01-01 实测）
+
+Armbian 的 gpsd 3.25 启动后会探测并把 ATGM336H（u-blox 协议兼容）切换成 UBX 二进制输出（只发 NAV-SOL/DOP 等，停发 NMEA GGA/GSV/GSA），导致 gpsd 能定位但 SKY 卫星列表为空（页面显示 0 颗卫星）。
+解决：
+1. gpsd 加 `-p`（passive，不自动改配接收机）：`GPSD_OPTIONS="-n -p"`
+2. 恢复模块 NMEA 输出（UBX-CFG-MSG 把 F0 00/01/02/03/04/05/07/0A 各端口 rate 设为 1，UBX NAV msgs 设 0）；断电重启模块也可恢复默认 NMEA
+3. gpsd 的 SKY 快照会交替出现空列表，webui 取卫星数最多的那份
