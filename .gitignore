@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+# 运行时/私有数据（设备上的 /opt/ntpbox/ 生成，不入库）
+auth.json
+secret.key
+geo_cache.json
+tz_cache.json
+tz_mode
