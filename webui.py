@@ -1347,18 +1347,28 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             ws_terminal(self.connection)
             return
-        elif self.path.startswith('/vendor/'):
-            name = self.path[len('/vendor/'):].split('?')[0]
+        elif self.path.startswith('/vendor/') or self.path.startswith('/icons/'):
+            if self.path.startswith('/icons/'):
+                sub = 'icons'
+                name = self.path[len('/icons/'):].split('?')[0]
+            else:
+                sub = 'vendor'
+                name = self.path[len('/vendor/'):].split('?')[0]
             if '/' in name or '\\' in name or '..' in name:
                 self.send_error(404)
                 return
             try:
-                with open(os.path.join(STATIC, 'vendor', name), 'rb') as f:
+                with open(os.path.join(STATIC, sub, name), 'rb') as f:
                     body = f.read()
             except OSError:
                 self.send_error(404)
                 return
-            ctype = 'text/css; charset=utf-8' if name.endswith('.css') else 'application/javascript; charset=utf-8'
+            if name.endswith('.css'):
+                ctype = 'text/css; charset=utf-8'
+            elif name.endswith('.png'):
+                ctype = 'image/png'
+            else:
+                ctype = 'application/javascript; charset=utf-8'
             self._send(200, body, ctype)
         elif self.path.startswith('/api/me'):
             u = self._auth_user()

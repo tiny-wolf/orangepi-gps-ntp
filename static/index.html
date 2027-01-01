@@ -44,12 +44,8 @@ header.topbar{
   box-shadow:0 14px 40px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
 }
 .brand{display:flex;gap:14px;align-items:flex-start;min-width:0;flex:1 1 300px}
-.logo{
-  width:48px;height:48px;flex:none;border-radius:14px;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(135deg,rgba(56,189,248,.22),rgba(129,140,248,.18));
-  border:1px solid rgba(56,189,248,.35);color:#7dd3fc;
-  box-shadow:inset 0 0 24px rgba(56,189,248,.16), 0 4px 18px rgba(56,189,248,.12);
-}
+.logo{width:48px;height:48px;flex:none;border-radius:13px;overflow:hidden;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.logo img{width:100%;height:100%;display:block;object-fit:cover}
 .topbar h1{font-size:14px;font-weight:600;letter-spacing:.3px;color:#b9c7d8;margin:0 0 2px}
 .sub{font-size:12px;color:var(--muted);line-height:1.6}
 .pills{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
@@ -101,7 +97,7 @@ header.topbar{
 /* 卡片网格 */
 .grid{
   display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));
-  gap:14px;align-items:start;
+  gap:14px;align-items:stretch;
 }
 .card{
   position:relative;min-width:0;padding:16px 18px 18px;border-radius:16px;
@@ -120,15 +116,11 @@ header.topbar{
   font-size:12.5px;font-weight:600;letter-spacing:.5px;color:var(--muted);
 }
 .hicon{
-  width:26px;height:26px;flex:none;margin-right:9px;border-radius:8px;
-  display:inline-flex;align-items:center;justify-content:center;
-  background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.24);color:#7dd3fc;
+  width:28px;height:28px;flex:none;margin-right:10px;border-radius:8px;
+  display:inline-flex;align-items:center;justify-content:center;overflow:hidden;
+  box-shadow:0 4px 12px rgba(0,0,0,.3);
 }
-.hicon.green{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.26);color:#6ee7b7}
-.hicon.violet{background:rgba(129,140,248,.12);border-color:rgba(129,140,248,.3);color:#a5b4fc}
-.hicon.amber{background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.26);color:#fcd34d}
-.hicon.slate{background:rgba(148,163,184,.12);border-color:rgba(148,163,184,.26);color:#cbd5e1}
-.hicon svg{width:14px;height:14px}
+.hicon img{width:28px;height:28px;display:block;object-fit:cover;border-radius:8px}
 
 .big{font-size:26px;font-weight:800;line-height:1.32;letter-spacing:.2px;color:#f3f7fb;margin-top:2px}
 .big .ok{color:var(--ok)}
@@ -235,13 +227,8 @@ input[type=checkbox]{width:auto;accent-color:#0ea5e9}
   border:1px solid rgba(148,163,184,.18);
   box-shadow:0 26px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
 }
-.login-logo{
-  width:52px;height:52px;border-radius:15px;margin-bottom:16px;
-  display:flex;align-items:center;justify-content:center;color:#7dd3fc;
-  background:linear-gradient(135deg,rgba(56,189,248,.22),rgba(129,140,248,.18));
-  border:1px solid rgba(56,189,248,.35);
-  box-shadow:inset 0 0 26px rgba(56,189,248,.16), 0 6px 20px rgba(56,189,248,.12);
-}
+.login-logo{width:64px;height:64px;border-radius:16px;overflow:hidden;margin-bottom:16px;box-shadow:0 8px 22px rgba(56,189,248,.18)}
+.login-logo img{width:100%;height:100%;display:block;object-fit:cover}
 .login-card h1{font-size:19px;font-weight:700;margin:0 0 6px;color:#f3f8fc;letter-spacing:.2px}
 .login-card .sub{font-size:12.5px}
 .login-card .field{margin-top:14px}
@@ -281,9 +268,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
 <body>
 <div id="login" class="login hidden">
   <div class="login-card">
-    <div class="login-logo">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
-    </div>
+    <div class="login-logo"><img src="/icons/logo.png" alt=""></div>
     <h1>OrangePi GPS 授时服务器</h1>
     <div class="sub">GPS + PPS 高精度 NTP 时间服务器 · 管理控制台</div>
     <div class="field">
@@ -305,9 +290,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
 <div class="wrap hidden" id="main">
 <header class="topbar">
   <div class="brand">
-    <div class="logo">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c0-4.1 3.4-7.5 7.5-7.5s7.5 3.4 7.5 7.5"/><path d="M8.5 16.5c0-1.9 1.6-3.5 3.5-3.5s3.5 1.6 3.5 3.5"/><circle cx="12" cy="16.5" r="1"/><line x1="12" y1="17.5" x2="12" y2="21"/></svg>
-    </div>
+    <div class="logo"><img src="/icons/logo.png" alt=""></div>
     <div style="min-width:0">
       <h1 id="title">OrangePi GPS 授时服务器</h1>
       <div class="sub" id="subl">加载中…</div>
@@ -334,7 +317,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
 
 <div class="grid" id="view-mon">
   <section class="card">
-    <h2><span class="hicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>时间校准</h2>
+    <h2><span class="hicon"><img src="/icons/time.png" alt=""></span>时间校准</h2>
     <div class="big" id="ntp-big">--</div>
     <div class="rows" id="ntp-rows"></div>
     <div class="hint" id="ntp-hint"></div>
@@ -354,7 +337,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
   </section>
 
   <section class="card">
-    <h2><span class="hicon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 19 21 12 17 5 21 12 2"/></svg></span>GPS 定位（ATGM336H）</h2>
+    <h2><span class="hicon green"><img src="/icons/gps.png" alt=""></span>GPS 定位（ATGM336H）</h2>
     <div class="big" id="gps-big">--</div>
     <div class="rows" id="gps-rows"></div>
     <div class="hint" id="gps-hint"></div>
@@ -365,7 +348,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
   </section>
 
   <section class="card">
-    <h2><span class="hicon violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5.5 5.5 0 0 1 7 0"/><path d="M2 9.5a14 14 0 0 1 20 0"/><circle cx="12" cy="19" r="1"/></svg></span>WiFi 热点</h2>
+    <h2><span class="hicon violet"><img src="/icons/wifi.png" alt=""></span>WiFi 热点</h2>
     <div class="big" id="ap-big">--</div>
     <div class="rows" id="ap-rows"></div>
     <details>
@@ -427,7 +410,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
   </section>
 
   <section class="card">
-    <h2><span class="hicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18"/></svg></span>网络 NTP 源</h2>
+    <h2><span class="hicon"><img src="/icons/ntp.png" alt=""></span>网络 NTP 源</h2>
     <div class="big" id="ntpsrc-big">--</div>
     <div class="rows" id="ntpsrc-rows"></div>
     <details>
@@ -444,7 +427,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
   </section>
 
   <section class="card">
-    <h2><span class="hicon amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><line x1="9" y1="2" x2="9" y2="6"/><line x1="15" y1="2" x2="15" y2="6"/><line x1="9" y1="18" x2="9" y2="22"/><line x1="15" y1="18" x2="15" y2="22"/><line x1="2" y1="9" x2="6" y2="9"/><line x1="2" y1="15" x2="6" y2="15"/><line x1="18" y1="9" x2="22" y2="9"/><line x1="18" y1="15" x2="22" y2="15"/></svg></span>硬件与传感器</h2>
+    <h2><span class="hicon amber"><img src="/icons/hw.png" alt=""></span>硬件与传感器</h2>
     <div class="rows" id="hw-rows"></div>
     <div class="hint">DS3231 硬件时钟按国际惯例保存 UTC 时间（不受时区影响，换时区也不会改它），上面已换算成本地时间显示。</div>
     <details>
@@ -454,7 +437,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
   </section>
 
   <section class="card">
-    <h2><span class="hicon slate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2 2.6-2.6z"/></svg></span>维护操作</h2>
+    <h2><span class="hicon slate"><img src="/icons/ops.png" alt=""></span>维护操作</h2>
     <div class="svc" id="svc-pills"></div>
     <div class="rows" style="margin-top:10px">
       <div class="k">登录账户</div>
@@ -492,7 +475,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
 </div>
 
 <section class="card" id="view-term" style="display:none">
-  <h2><span class="hicon slate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>交互式终端（xterm.js · bash · root）</h2>
+  <h2><span class="hicon slate"><img src="/icons/term.png" alt=""></span>交互式终端（xterm.js · bash · root）</h2>
   <div class="termhead"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span><span class="termtitle">root@orangepizero3 — bash</span></div>
   <div id="xterm" class="xtermbox"></div>
   <div class="hint">完整 PTY 终端：支持 top / htop / vim / nano、方向键、Tab 补全、Ctrl 组合键等；切换标签或断开后点击「终端」标签可重新连接。</div>
