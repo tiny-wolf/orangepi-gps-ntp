@@ -489,9 +489,9 @@ def phy_channels():
         elif 'Band 2:' in line:
             band = '5'
         elif band:
-            m = re.search(r'\*\s*(\d+)\s*MHz\s*\[(\d+)\]', line)
+            m = re.search(r'\*\s*([\d.]+)\s*MHz\s*\[(\d+)\]', line)
             if m:
-                freq = int(m.group(1))
+                freq = int(float(m.group(1)))
                 ch = int(m.group(2))
                 if band == '2.4' and 1 <= ch <= 13:
                     chans[band].append(ch)

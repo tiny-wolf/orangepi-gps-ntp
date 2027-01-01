@@ -92,3 +92,21 @@ allow 192.168.50.0/24
 ## License
 
 个人项目，随意使用。
+
+## Armbian (Debian 13, 主线内核 7.x) 部署要点（2027-01-01 实测）
+
+- 设备名变化：eth0 → `end0`（create_ap.conf 的 INTERNET_IFACE 要改）；UART5 变成 `/dev/ttyS1`（不是 ttyS5）；i2c3 变成 `/dev/i2c-1`（i2c-0 是 PMIC，i2c-2 是 HDMI）。
+- `/boot/armbianEnv.txt` 添加：
+  ```
+  overlays=i2c3-ph uart5
+  user_overlays=pps-gpio
+  ```
+- **PPS 引脚必须改到排针 pin 19（PH7 / gpio-231）**：Armbian 主线内核里 PC9（原 pin 7）被 AXP313 电源芯片中断占用，会报 `Flags mismatch irq 75` 冲突。自定义 overlay `config/pps-gpio-armbian.dts`（gpios = <&pio 7 7 0>）编译到 `/boot/overlay-user/pps-gpio.dtbo`：
+  ```bash
+  dtc -@ -I dts -O dtb -o /boot/overlay-user/pps-gpio.dtbo pps-gpio-armbian.dts
+  ```
+- 依赖：`apt install chrony gpsd i2c-tools hostapd dnsmasq iw curl unzip iptables util-linux-extra`（Debian 13 默认没有 iptables 和 hwclock）。apt 源改 aliyun 镜像更快。
+- create_ap 需额外打补丁：新版 iw 输出 `2412.0 MHz [1]`（带 .0），`patch_create_ap.py` 已包含此兼容补丁。
+- webui.py 的 `phy_channels()` 同样兼容小数 MHz。
+- DS3231/SHT30 用 `services/i2c-modules.service`（i2c-1 上 1-0068 / 1-0044）；DS3231 为 `/dev/rtc1`；gpsd 的 pps-ldisc 会额外生成 `/dev/pps1 (serial_82501)`，忽略即可，PPS 用 `/dev/pps0 (pps@0.-1)`。
+- 重启后 `/dev/pps0` 必须存在（否则 chrony 4.6 会 Fatal error 退出）。
