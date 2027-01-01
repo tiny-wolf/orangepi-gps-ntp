@@ -1,0 +1,13 @@
+[Unit]
+Description=SSD1306 OLED status display (I2C 0x3C/0x3D)
+After=systemd-modules-load.service gpsd.service network.target
+ConditionPathExists=/dev/i2c-1
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/ntpbox/oled.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

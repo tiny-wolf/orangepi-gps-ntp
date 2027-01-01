@@ -1,0 +1,6 @@
+[Unit]
+Description=Scheduled restart of WiFi AP (create_ap)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart create_ap

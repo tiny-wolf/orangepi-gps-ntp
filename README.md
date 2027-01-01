@@ -163,3 +163,50 @@ docs/                          README 截图
 5. **驱动假死兜底**：WiFi 驱动偶发假死（AP-ENABLED 但无信号）只能重启恢复，可加每周定时 `reboot`（如周日 04:00）。
 6. **客户端冗余**：客户端 NTP 列表同时填 `192.168.50.182` 与一个公共 NTP，避免单点。
 7. **监控**：页面/chorny tracking 定期查看；可加 PPS 断流告警（停跳超过 N 秒时通知）。
+
+## Web 终端
+
+登录后顶部「终端」标签页提供 root 权限命令行终端：
+- `POST /api/exec`（需登录认证）以 bash 执行命令，30 秒超时，输出上限 64 KB
+- 支持 `cd` 切换目录（服务端保持当前目录）、↑/↓ 历史命令
+- 仅登录会话可用，与状态监控页共用认证与 Cookie
+
+## OLED 显示屏（SSD1306 128×64，I²C）
+
+- 接线：与传感器共用 I²C（pin 3 SDA / pin 5 SCL），VCC → pin 1（3.3V），GND → pin 6；地址 0x3C 或 0x3D 自动识别
+- 依赖：`apt install python3-smbus`
+- 服务：`oled-display.service`（`oled.py`，1 秒刷新；未检测到屏幕时自动重试等待接入）
+- 显示布局：
+  ```
+  15:30:45        ← 本地时间（2 倍字号）
+  2027-01-01 FRI  ← 日期/星期
+  GPS FIX 09SAT   PPS OK
+  NTP PPS LOCK S1 ← 参考源与 Stratum（回退时显示 NTP NET FALLBACK Sx）
+  IP 192.168.50.182
+  AP 5G OrangePi-NTP
+  T17.3C H35% CPU33C
+  ```
+
+## WiFi 定时重启
+
+- `wifi-restart.timer` + `wifi-restart.service`：每天 04:30 执行 `systemctl restart create_ap`
+- 修改时间：编辑 `/etc/systemd/system/wifi-restart.timer` 的 `OnCalendar=` 后 `systemctl daemon-reload`
+- 查看：`systemctl list-timers wifi-restart.timer`
+
+## 硬件看门狗
+
+默认已启用 SoC 内置看门狗（Allwinner sunxi-wdt，`/dev/watchdog0`，固定超时 16 秒，不支持改更长）：
+- `/etc/systemd/system.conf.d/10-watchdog.conf`：
+  ```
+  [Manager]
+  RuntimeWatchdogSec=16s
+  ShutdownWatchdogSec=16s
+  ```
+- `systemctl daemon-reexec` 或重启后生效；`wdctl` 查看状态（state=active，Timeleft 递减）
+- 工作方式：systemd 每 8 秒喂狗一次；系统挂死/内核卡死超过 16 秒，SoC 硬件复位整板
+- 调试期间可用 `RuntimeWatchdogSec=0` 关闭
+
+如需独立于 SoC 的外部看门狗（SoC 假死/电源异常也能复位）：
+- 方案 A：专用看门狗芯片（如 TPS3813、MAX6301、STM706、TPL5010），OrangePi 一个 GPIO 周期性输出脉冲接 WDI，WDO/RST 接板子 RESET 焊盘（或经 MOSFET 切断/重启 5V 供电）
+- 方案 B：外接小 MCU（ESP32/CH32 等），通过 UART 心跳或 GPIO 心跳判断主机状态，超时驱动继电器重启主机供电
+- 方案 C：外置 USB/网络看门狗继电器模块

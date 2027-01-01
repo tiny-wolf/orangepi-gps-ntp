@@ -860,6 +860,50 @@ ACTIONS = {
 }
 
 
+EXEC_CWD = ['/root']
+EXEC_LOCK = threading.Lock()
+EXEC_OUTPUT_LIMIT = 64 * 1024
+
+
+def run_shell(cmd):
+    cmd = (cmd or '').strip()
+    if not cmd:
+        return {'ok': False, 'output': '', 'cwd': EXEC_CWD[0]}
+    with EXEC_LOCK:
+        m = re.match(r'^cd(?:\s+(.*))?$', cmd)
+        if m:
+            target = (m.group(1) or '~').strip().strip('"\'')
+            target = os.path.expanduser(target)
+            path = os.path.normpath(os.path.join(EXEC_CWD[0], target))
+            if os.path.isdir(path):
+                EXEC_CWD[0] = path
+                return {'ok': True, 'output': '', 'cwd': path}
+            return {'ok': False, 'output': 'cd: %s: 没有那个目录\n' % target, 'cwd': EXEC_CWD[0]}
+        env = dict(os.environ)
+        env['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+        env['LANG'] = 'C.UTF-8'
+        try:
+            p = subprocess.run(['/bin/bash', '-c', cmd], cwd=EXEC_CWD[0],
+                               capture_output=True, text=True, timeout=30, env=env)
+            out = (p.stdout or '') + (p.stderr or '')
+            rc = p.returncode
+        except subprocess.TimeoutExpired as e:
+            out = ''
+            for part in (e.stdout, e.stderr):
+                if isinstance(part, bytes):
+                    out += part.decode('utf-8', 'replace')
+                elif part:
+                    out += part
+            out += '\n[命令超时 30 秒，已终止]\n'
+            rc = 124
+        except Exception as e:
+            out = '执行失败: %s\n' % e
+            rc = 1
+        if len(out) > EXEC_OUTPUT_LIMIT:
+            out = out[:EXEC_OUTPUT_LIMIT] + '\n...[输出过长已截断]\n'
+        return {'ok': rc == 0, 'rc': rc, 'output': out, 'cwd': EXEC_CWD[0]}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -967,6 +1011,9 @@ class Handler(BaseHTTPRequestHandler):
             save_auth(a)
             _rotate_secret()
             self._json({'ok': True, 'message': '账户已更新，请重新登录'})
+            return
+        if self.path.startswith('/api/exec'):
+            self._json(run_shell(str(req.get('cmd', ''))))
             return
         if self.path.startswith('/api/ap_settings'):
             self._json(save_ap_settings(req))
