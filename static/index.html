@@ -6,102 +6,286 @@
 <title>OrangePi GPS 授时服务器</title>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <style>
-:root{--bg:#0b1016;--card:#121a24;--line:#243040;--text:#e8eef4;--muted:#8b98a5;--ok:#3fb950;--warn:#d29922;--err:#f85149;--accent:#58a6ff}
+:root{
+  --bg:#070b12;
+  --card:rgba(18,27,42,.78);
+  --card2:rgba(12,19,31,.85);
+  --line:rgba(148,163,184,.14);
+  --line2:rgba(148,163,184,.24);
+  --text:#e7eef7;
+  --muted:#8ea0b5;
+  --accent:#38bdf8;
+  --ok:#34d399;
+  --warn:#fbbf24;
+  --err:#f87171;
+}
 *{box-sizing:border-box}
 html,body{margin:0}
-body{background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
-.wrap{max-width:1120px;margin:0 auto;padding:12px}
-header{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:flex-start;justify-content:space-between;padding:10px 2px 14px}
-h1{font-size:17px;margin:0;font-weight:600;color:#c9d6e2}
-.clock{font-size:32px;font-weight:700;letter-spacing:.5px;line-height:1.25}
-.clocktz{font-size:14px;font-weight:500;color:var(--muted);letter-spacing:0;margin-left:4px}
-.sub{font-size:12px;color:var(--muted);margin-top:2px}
-.pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:#1c2735;border:1px solid #2b3a4d;color:#c7d3df;white-space:nowrap}
-.pill.ok{background:#123b22;border-color:#1f7a43;color:#8ff0b0}
-.pill.warn{background:#3b2d0a;border-color:#8c6d16;color:#f5d67a}
-.pill.bad{background:#3d1517;border-color:#8a2c2c;color:#ff9c9c}
-.tzbox{min-width:250px;max-width:100%}
-.tzrow{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
-.tzrow select{flex:1 1 180px;min-width:0}
-select,input{background:#0e151d;border:1px solid #2b3a4d;color:var(--text);border-radius:8px;padding:7px 9px;font-size:13.5px;width:100%}
-select{max-width:100%}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0}
-.card.wide{grid-column:1/-1}
-.card h2{font-size:13px;color:var(--muted);margin:0 0 10px;font-weight:600}
-.big{font-size:24px;font-weight:700;line-height:1.3}
-.big small{font-size:13px;font-weight:400;color:var(--muted)}
-.big .ok{color:#6fdc8c}.big .warn{color:#f5d67a}.big .bad{color:#ff9c9c}
-.rows{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 14px;margin-top:10px;font-size:13.5px}
+body{
+  min-height:100vh;
+  color:var(--text);
+  font:14px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:
+    radial-gradient(1100px 520px at 12% -8%, rgba(56,189,248,.13), transparent 60%),
+    radial-gradient(900px 480px at 96% 0%, rgba(129,140,248,.12), transparent 58%),
+    radial-gradient(800px 520px at 60% 110%, rgba(52,211,153,.07), transparent 60%),
+    var(--bg);
+  background-attachment:fixed;
+}
+.wrap{max-width:1240px;margin:0 auto;padding:16px 18px 24px}
+.hidden{display:none !important}
+
+/* 顶部 */
+header.topbar{
+  display:flex;flex-wrap:wrap;gap:16px 26px;align-items:center;justify-content:space-between;
+  padding:16px 20px;margin-bottom:14px;border-radius:18px;
+  background:linear-gradient(180deg,rgba(19,29,46,.92),rgba(11,18,30,.78));
+  border:1px solid var(--line);
+  box-shadow:0 14px 40px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.04);
+}
+.brand{display:flex;gap:14px;align-items:flex-start;min-width:0;flex:1 1 300px}
+.logo{
+  width:48px;height:48px;flex:none;border-radius:14px;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(135deg,rgba(56,189,248,.22),rgba(129,140,248,.18));
+  border:1px solid rgba(56,189,248,.35);color:#7dd3fc;
+  box-shadow:inset 0 0 24px rgba(56,189,248,.16), 0 4px 18px rgba(56,189,248,.12);
+}
+.topbar h1{font-size:14px;font-weight:600;letter-spacing:.3px;color:#b9c7d8;margin:0 0 2px}
+.sub{font-size:12px;color:var(--muted);line-height:1.6}
+.pills{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;padding:4px 11px;border-radius:999px;
+  background:rgba(148,163,184,.1);border:1px solid var(--line);color:#c3cfdd;white-space:nowrap;
+}
+.pill::before{content:'';width:6px;height:6px;border-radius:50%;background:#94a3b8;flex:none}
+.pill.ok{background:rgba(52,211,153,.12);border-color:rgba(52,211,153,.35);color:#6ee7b7}
+.pill.ok::before{background:var(--ok);box-shadow:0 0 8px rgba(52,211,153,.8)}
+.pill.warn{background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.35);color:#fcd34d}
+.pill.warn::before{background:var(--warn);box-shadow:0 0 8px rgba(251,191,36,.7)}
+.pill.bad{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.38);color:#fca5a5}
+.pill.bad::before{background:var(--err);box-shadow:0 0 8px rgba(248,113,113,.7)}
+
+.clockwrap{display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.clock{
+  font-size:40px;font-weight:800;line-height:1.05;letter-spacing:1px;color:#f8fbff;
+  font-variant-numeric:tabular-nums;text-shadow:0 0 26px rgba(56,189,248,.28);
+}
+.clocktz{
+  font-size:12px;color:#9fc6e6;padding:3px 11px;border-radius:999px;
+  background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.25);white-space:nowrap;
+}
+.tzbox{flex:0 0 300px;width:300px;min-width:0}
+.tzrow button{flex:none;white-space:nowrap;padding:8px 12px}
+.tzbox .sub{margin-bottom:5px}
+.tzrow{display:flex;flex-wrap:nowrap;gap:6px}
+.tzrow select{flex:1 1 auto;width:auto;min-width:0;text-overflow:ellipsis}
+#ntpsrc-big{font-size:21px;line-height:1.45}
+#ntpsrc-big small{font-size:12.5px}
+
+/* 标签页 */
+.tabs{
+  display:flex;gap:4px;width:fit-content;margin:0 2px 14px;padding:4px;
+  background:rgba(13,21,34,.75);border:1px solid var(--line);border-radius:12px;
+}
+.tab{
+  background:transparent;border:0;color:var(--muted);padding:7px 18px;border-radius:9px;
+  font-size:13px;font-weight:500;cursor:pointer;box-shadow:none;
+}
+.tab:hover{color:#dbe7f3}
+.tab.active{
+  background:linear-gradient(135deg,#2563eb,#0ea5e9);color:#fff;font-weight:600;
+  box-shadow:0 4px 14px rgba(37,99,235,.35);
+}
+
+/* 卡片网格 */
+.grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));
+  gap:14px;align-items:start;
+}
+.card{
+  position:relative;min-width:0;padding:16px 18px 18px;border-radius:16px;
+  background:linear-gradient(180deg,rgba(20,30,46,.86),rgba(12,19,31,.86));
+  border:1px solid var(--line);
+  box-shadow:0 10px 28px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.03);
+  transition:border-color .2s ease, transform .2s ease;
+}
+.card::before{
+  content:'';position:absolute;left:14px;right:14px;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(125,211,252,.42),transparent);
+}
+.card:hover{border-color:rgba(125,211,252,.28)}
+.card h2{
+  display:flex;align-items:center;margin:0 0 12px;
+  font-size:12.5px;font-weight:600;letter-spacing:.5px;color:var(--muted);
+}
+.hicon{
+  width:26px;height:26px;flex:none;margin-right:9px;border-radius:8px;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.24);color:#7dd3fc;
+}
+.hicon.green{background:rgba(52,211,153,.1);border-color:rgba(52,211,153,.26);color:#6ee7b7}
+.hicon.violet{background:rgba(129,140,248,.12);border-color:rgba(129,140,248,.3);color:#a5b4fc}
+.hicon.amber{background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.26);color:#fcd34d}
+.hicon.slate{background:rgba(148,163,184,.12);border-color:rgba(148,163,184,.26);color:#cbd5e1}
+.hicon svg{width:14px;height:14px}
+
+.big{font-size:26px;font-weight:800;line-height:1.32;letter-spacing:.2px;color:#f3f7fb;margin-top:2px}
+.big .ok{color:var(--ok)}
+.big .warn{color:var(--warn)}
+.big .bad{color:var(--err)}
+.big small{font-size:13px;font-weight:500;color:var(--muted);margin-left:6px;letter-spacing:0}
+
+.rows{
+  display:grid;grid-template-columns:minmax(92px,max-content) minmax(0,1fr);
+  gap:8px 16px;margin-top:12px;font-size:13px;
+}
 .rows .k{color:var(--muted)}
-.rows .v{overflow-wrap:anywhere;min-width:0}
-.hint{font-size:12px;color:#7f8c9b;margin-top:10px;line-height:1.7}
-details{margin-top:10px}
-summary{cursor:pointer;color:#8ab4f8;font-size:13px;user-select:none;padding:2px 0}
+.rows .v{overflow-wrap:anywhere;min-width:0;color:#dbe6f1;font-weight:500}
+.hint{font-size:12px;color:#7f90a4;margin-top:12px;line-height:1.7}
+.card > .hint{border-top:1px dashed rgba(148,163,184,.12);padding-top:10px}
+
+details{margin-top:12px;border-top:1px solid rgba(148,163,184,.08);padding-top:10px}
+summary{
+  cursor:pointer;color:#93c5fd;font-size:12.5px;font-weight:500;list-style:none;
+  display:flex;align-items:center;gap:6px;user-select:none;padding:1px 0;
+}
+summary::-webkit-details-marker{display:none}
+summary::before{content:'\25B8';font-size:11px;transition:transform .15s ease;display:inline-block}
+details[open] > summary::before{transform:rotate(90deg)}
+
 .tablewrap{overflow-x:auto;margin-top:8px;-webkit-overflow-scrolling:touch}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
-th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #1c2633;white-space:nowrap}
-th{color:var(--muted);font-weight:500}
+th{
+  text-align:left;color:var(--muted);font-weight:600;font-size:11.5px;letter-spacing:.4px;
+  padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap;
+}
+td{padding:7px 8px;text-align:left;border-bottom:1px solid rgba(148,163,184,.08);white-space:nowrap}
+tbody tr:hover{background:rgba(148,163,184,.05)}
 tr:last-child td{border-bottom:0}
-.satgroup{margin-top:8px}
-.satgroup h3{font-size:12px;margin:0 0 4px;color:var(--muted);font-weight:600}
+
+.satgroup h3{font-size:12px;margin:10px 0 6px;color:var(--muted);font-weight:600}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{font-size:12px;padding:4px 9px;border-radius:8px;background:#1a2433;border:1px solid #2a3a4d;white-space:nowrap}
-.chip.used{border-color:#1f7a43;background:#112a1c;color:#8ff0b0}
-.chip.dim{opacity:.55}
-.apstatus{margin-top:10px;padding:10px 12px;border-radius:10px;background:#0e151d;border:1px solid #1f2b39;font-size:13px;line-height:1.7;overflow-wrap:anywhere}
-.apstatus .ok{color:#6fdc8c}.apstatus .bad{color:#ff9c9c}
-.apform{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:8px}
-.field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#9aa7b4;min-width:0}
+.chip{
+  font-size:12px;padding:4px 10px;border-radius:999px;white-space:nowrap;
+  background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.22);color:#bfe3fb;
+}
+.chip.used{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.45);color:#a7f3d0}
+.chip.dim{opacity:.6;background:rgba(148,163,184,.06);border-color:rgba(148,163,184,.15);color:#9fb0c3}
+
+/* 表单与按钮 */
+button{
+  background:linear-gradient(135deg,#2563eb,#0ea5e9);color:#fff;border:0;border-radius:10px;
+  padding:9px 16px;font-size:13.5px;font-weight:600;cursor:pointer;
+  box-shadow:0 4px 14px rgba(37,99,235,.28);transition:filter .15s, border-color .15s, transform .1s;
+}
+button:hover{filter:brightness(1.08)}
+button:active{transform:translateY(1px)}
+button.ghost{background:rgba(148,163,184,.08);border:1px solid var(--line2);color:#cdd9e6;box-shadow:none;font-weight:500}
+button.ghost:hover{border-color:rgba(125,211,252,.45);color:#fff;filter:none}
+button:disabled{opacity:.45;cursor:not-allowed}
+select,input{
+  background:rgba(8,13,22,.82);border:1px solid var(--line2);color:var(--text);
+  border-radius:10px;padding:8px 11px;font-size:13.5px;width:100%;outline:none;
+  transition:border-color .15s, box-shadow .15s;
+}
+select:focus,input:focus{border-color:rgba(56,189,248,.6);box-shadow:0 0 0 3px rgba(56,189,248,.14)}
+select option,select optgroup{background:#0d1626;color:var(--text)}
+input::placeholder{color:#5f7085}
+input[type=checkbox]{width:auto;accent-color:#0ea5e9}
+.field{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:#93a4b8;min-width:0}
 .field.full{grid-column:1/-1}
+.apform{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:10px}
 .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
-button{background:#1f6feb;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
-button.ghost{background:#1c2735;border:1px solid #2b3a4d;color:#c7d3df}
-button:disabled{opacity:.5}
-.msg{margin-top:8px;font-size:13px;min-height:18px;color:#9aa7b4;overflow-wrap:anywhere}
-.msg.ok{color:#6fdc8c}.msg.bad{color:#ff9c9c}
-.svc{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.hidden{display:none !important}
-.login{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:100;padding:16px}
-.login-card{width:min(92vw,360px);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 20px}
-.login-card h1{font-size:18px;margin:0 0 4px;color:var(--text)}
-.login-card .field{margin-top:12px}
-.login-card .field label{font-size:12.5px;color:#9aa7b4}
-.login-card button{width:100%;margin-top:14px;padding:10px 14px;font-size:15px}
-.remember{display:flex;align-items:center;gap:6px;font-size:13px;color:#9aa7b4;margin-top:10px;user-select:none}
-.remember input{width:auto}
+.msg{margin-top:8px;font-size:12.5px;min-height:18px;color:var(--muted);overflow-wrap:anywhere}
+.msg.ok{color:#6ee7b7}.msg.bad{color:#fca5a5}
+.svc{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .account-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.account-line button{padding:3px 10px;font-size:12px}
-.tabs{display:flex;gap:8px;padding:0 2px 10px}
-.tab{background:#1c2735;border:1px solid #2b3a4d;color:#c7d3df;padding:6px 16px;border-radius:8px;font-size:13px;cursor:pointer}
-.tab.active{background:#1f6feb;border-color:#1f6feb;color:#fff}
-.termout{background:#0a0f15;border:1px solid #1f2b39;border-radius:8px;padding:10px 12px;height:360px;overflow:auto;font:12.5px/1.55 ui-monospace,Consolas,"Courier New",monospace;color:#c9d6e2;white-space:pre-wrap;word-break:break-all;margin:0 0 8px}
-.termin{display:flex;align-items:center;gap:6px;background:#0a0f15;border:1px solid #2b3a4d;border-radius:8px;padding:6px 10px}
-.terminput{flex:1;background:transparent;border:0;color:var(--text);font:12.5px ui-monospace,Consolas,"Courier New",monospace;padding:4px 2px;outline:none;min-width:0}
-.ps1{color:#6fdc8c;font:12.5px ui-monospace,Consolas,"Courier New",monospace;white-space:nowrap}
-.ntp-group{margin-top:8px}
-.ntp-group h3{font-size:12px;margin:0 0 4px;color:var(--muted);font-weight:600}
-.ntp-item{display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:8px;background:#0e151d;border:1px solid #1f2b39;margin-bottom:4px;font-size:12.5px;cursor:pointer;flex-wrap:wrap}
-.ntp-item:hover{border-color:#2b3a4d}
+.account-line button{padding:4px 11px;font-size:12px;border-radius:8px}
+.remember{display:flex;align-items:center;gap:6px;font-size:13px;color:#93a4b8;margin-top:12px;user-select:none}
+.remember input{width:auto}
+
+/* NTP 列表 */
+.ntp-group{margin-top:10px}
+.ntp-group h3{font-size:11.5px;letter-spacing:.4px;margin:0 0 6px;color:var(--muted);font-weight:600}
+.ntp-item{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:7px 10px;border-radius:10px;margin-bottom:5px;font-size:12.5px;cursor:pointer;
+  background:rgba(8,13,22,.6);border:1px solid rgba(148,163,184,.12);
+  transition:border-color .15s, background .15s;
+}
+.ntp-item:hover{border-color:rgba(125,211,252,.35)}
 .ntp-item input{width:auto;margin:0;flex:none}
 .ntp-item .nhost{color:var(--muted);font-size:11.5px;font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
-.ntp-item .rtt{margin-left:auto;white-space:nowrap;font-size:12px}
-.ntp-item .rtt.ok{color:#6fdc8c}.ntp-item .rtt.bad{color:#ff9c9c}.ntp-item .rtt.na{color:var(--muted)}
-.ntp-item.sel{border-color:#1f7a43;background:#112a1c}
-.login-btns{display:flex;gap:8px;margin-top:14px}
-.login-btns button{flex:1;margin-top:0;width:auto;padding:10px 8px;font-size:14px}
-.xtermbox{height:520px;background:#0a0f15;border:1px solid #2b3a4d;border-radius:8px;padding:6px;overflow:hidden}
+.ntp-item .rtt{margin-left:auto;white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
+.ntp-item .rtt.ok{color:#6ee7b7}.ntp-item .rtt.bad{color:#fca5a5}.ntp-item .rtt.na{color:var(--muted)}
+.ntp-item.sel{border-color:rgba(52,211,153,.5);background:rgba(52,211,153,.08)}
+
+/* 登录页 */
+.login{
+  position:fixed;inset:0;z-index:100;padding:16px;display:flex;align-items:center;justify-content:center;
+  background:
+    radial-gradient(900px 480px at 50% -10%, rgba(56,189,248,.18), transparent 60%),
+    radial-gradient(700px 420px at 85% 110%, rgba(129,140,248,.14), transparent 60%),
+    var(--bg);
+}
+.login-card{
+  width:min(94vw,384px);padding:30px 28px 24px;border-radius:20px;
+  background:linear-gradient(180deg,rgba(22,32,49,.94),rgba(12,19,31,.96));
+  border:1px solid rgba(148,163,184,.18);
+  box-shadow:0 26px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
+}
+.login-logo{
+  width:52px;height:52px;border-radius:15px;margin-bottom:16px;
+  display:flex;align-items:center;justify-content:center;color:#7dd3fc;
+  background:linear-gradient(135deg,rgba(56,189,248,.22),rgba(129,140,248,.18));
+  border:1px solid rgba(56,189,248,.35);
+  box-shadow:inset 0 0 26px rgba(56,189,248,.16), 0 6px 20px rgba(56,189,248,.12);
+}
+.login-card h1{font-size:19px;font-weight:700;margin:0 0 6px;color:#f3f8fc;letter-spacing:.2px}
+.login-card .sub{font-size:12.5px}
+.login-card .field{margin-top:14px}
+.login-card .field label{font-size:12.5px;color:#93a4b8}
+.login-card input{padding:10px 12px;font-size:14px}
+.login-btns{display:flex;gap:10px;margin-top:18px}
+.login-btns button{flex:1;margin-top:0;padding:11px 8px;font-size:14px;border-radius:11px}
+.login-card .msg{margin-top:10px;min-height:20px}
+
+/* 终端 */
+#view-term{margin-top:0}
+.termhead{
+  display:flex;align-items:center;gap:7px;margin:0 0 10px;padding:8px 12px;border-radius:10px 10px 0 0;
+  background:rgba(148,163,184,.07);border:1px solid rgba(148,163,184,.14);border-bottom:0;
+}
+.tdot{width:11px;height:11px;border-radius:50%;flex:none}
+.tdot.r{background:#ff5f57}.tdot.y{background:#febc2e}.tdot.g{background:#28c840}
+.termtitle{margin-left:8px;font:12px ui-monospace,Consolas,monospace;color:var(--muted)}
+.xtermbox{height:540px;background:#05090f;border:1px solid rgba(148,163,184,.16);border-radius:0 0 12px 12px;padding:8px;overflow:hidden}
 .xtermbox .xterm{height:100%}
-.xtermbox .xterm-viewport{background:#0a0f15 !important}
-footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
+.xtermbox .xterm-viewport{background:#05090f !important}
+
+footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;letter-spacing:.3px}
+
+@media (max-width:720px){
+  .wrap{padding:10px 10px 18px}
+  header.topbar{padding:14px 14px;gap:12px 16px}
+  .clockwrap{align-items:flex-start}
+  .clock{font-size:34px}
+  .tzbox{flex:1 1 100%;width:100%}
+  .card{padding:14px 14px 16px}
+  .big{font-size:23px}
+  .xtermbox{height:52vh}
+}
 </style>
 </head>
 <body>
 <div id="login" class="login hidden">
   <div class="login-card">
+    <div class="login-logo">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+    </div>
     <h1>OrangePi GPS 授时服务器</h1>
-    <div class="sub">请登录后访问管理面板</div>
+    <div class="sub">GPS + PPS 高精度 NTP 时间服务器 · 管理控制台</div>
     <div class="field">
       <label for="lg-user">用户名</label>
       <input id="lg-user" autocomplete="username" value="admin" autocapitalize="off" autocorrect="off" spellcheck="false">
@@ -119,12 +303,20 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   </div>
 </div>
 <div class="wrap hidden" id="main">
-<header>
-  <div style="min-width:0;flex:1 1 300px">
-    <h1 id="title">OrangePi GPS 授时服务器</h1>
-    <div class="clock"><span id="clocktime">--:--:--</span> <span class="clocktz" id="clocktz"></span></div>
-    <div class="sub" id="subl">加载中…</div>
-    <div class="pills" id="pills"></div>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c0-4.1 3.4-7.5 7.5-7.5s7.5 3.4 7.5 7.5"/><path d="M8.5 16.5c0-1.9 1.6-3.5 3.5-3.5s3.5 1.6 3.5 3.5"/><circle cx="12" cy="16.5" r="1"/><line x1="12" y1="17.5" x2="12" y2="21"/></svg>
+    </div>
+    <div style="min-width:0">
+      <h1 id="title">OrangePi GPS 授时服务器</h1>
+      <div class="sub" id="subl">加载中…</div>
+      <div class="pills" id="pills"></div>
+    </div>
+  </div>
+  <div class="clockwrap">
+    <div class="clock"><span id="clocktime">--:--:--</span></div>
+    <div class="clocktz" id="clocktz"></div>
   </div>
   <div class="tzbox">
     <div class="sub">时区（本地时间显示）</div>
@@ -142,7 +334,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
 
 <div class="grid" id="view-mon">
   <section class="card">
-    <h2>时间校准</h2>
+    <h2><span class="hicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>时间校准</h2>
     <div class="big" id="ntp-big">--</div>
     <div class="rows" id="ntp-rows"></div>
     <div class="hint" id="ntp-hint"></div>
@@ -162,7 +354,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   </section>
 
   <section class="card">
-    <h2>GPS 定位（ATGM336H）</h2>
+    <h2><span class="hicon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 19 21 12 17 5 21 12 2"/></svg></span>GPS 定位（ATGM336H）</h2>
     <div class="big" id="gps-big">--</div>
     <div class="rows" id="gps-rows"></div>
     <div class="hint" id="gps-hint"></div>
@@ -173,7 +365,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   </section>
 
   <section class="card">
-    <h2>WiFi 热点</h2>
+    <h2><span class="hicon violet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5.5 5.5 0 0 1 7 0"/><path d="M2 9.5a14 14 0 0 1 20 0"/><circle cx="12" cy="19" r="1"/></svg></span>WiFi 热点</h2>
     <div class="big" id="ap-big">--</div>
     <div class="rows" id="ap-rows"></div>
     <details>
@@ -235,7 +427,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   </section>
 
   <section class="card">
-    <h2>网络 NTP 源</h2>
+    <h2><span class="hicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14.5 14.5 0 0 1 0 18a14.5 14.5 0 0 1 0-18"/></svg></span>网络 NTP 源</h2>
     <div class="big" id="ntpsrc-big">--</div>
     <div class="rows" id="ntpsrc-rows"></div>
     <details>
@@ -252,7 +444,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   </section>
 
   <section class="card">
-    <h2>硬件与传感器</h2>
+    <h2><span class="hicon amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><line x1="9" y1="2" x2="9" y2="6"/><line x1="15" y1="2" x2="15" y2="6"/><line x1="9" y1="18" x2="9" y2="22"/><line x1="15" y1="18" x2="15" y2="22"/><line x1="2" y1="9" x2="6" y2="9"/><line x1="2" y1="15" x2="6" y2="15"/><line x1="18" y1="9" x2="22" y2="9"/><line x1="18" y1="15" x2="22" y2="15"/></svg></span>硬件与传感器</h2>
     <div class="rows" id="hw-rows"></div>
     <div class="hint">DS3231 硬件时钟按国际惯例保存 UTC 时间（不受时区影响，换时区也不会改它），上面已换算成本地时间显示。</div>
     <details>
@@ -262,9 +454,9 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
   </section>
 
   <section class="card">
-    <h2>维护操作</h2>
+    <h2><span class="hicon slate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2 2.6-2.6z"/></svg></span>维护操作</h2>
     <div class="svc" id="svc-pills"></div>
-    <div class="rows" style="margin-top:8px">
+    <div class="rows" style="margin-top:10px">
       <div class="k">登录账户</div>
       <div class="v"><span class="account-line"><span id="acc-user">--</span><button class="ghost" type="button" onclick="doLogout()">退出登录</button></span></div>
     </div>
@@ -300,7 +492,8 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
 </div>
 
 <section class="card" id="view-term" style="display:none">
-  <h2>交互式终端（xterm.js · bash · root）</h2>
+  <h2><span class="hicon slate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>交互式终端（xterm.js · bash · root）</h2>
+  <div class="termhead"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span><span class="termtitle">root@orangepizero3 — bash</span></div>
   <div id="xterm" class="xtermbox"></div>
   <div class="hint">完整 PTY 终端：支持 top / htop / vim / nano、方向键、Tab 补全、Ctrl 组合键等；切换标签或断开后点击「终端」标签可重新连接。</div>
 </section>
