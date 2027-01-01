@@ -326,13 +326,20 @@ def system_info():
     except (ValueError, IndexError):
         uptime = 0
     now = time.localtime()
+    now_ms = int(time.time() * 1000)
     off = time.strftime('%z', now)
     if re.match(r'^[+-]\d{4}$', off):
         off = 'UTC' + off[:3] + ':' + off[3:]
+    try:
+        tz_offset_sec = int(now.tm_gmtoff)
+    except AttributeError:
+        tz_offset_sec = 0
     return {
         'hostname': socket.gethostname(),
         'kernel': f'{k.release} {k.machine}',
         'uptime_s': uptime,
+        'now_unix_ms': now_ms,
+        'tz_offset_sec': tz_offset_sec,
         'now_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'now_local': time.strftime('%Y-%m-%d %H:%M:%S', now),
         'tz': current_tz(),
@@ -632,8 +639,7 @@ def services():
 def status():
     gps = gps_info()
     maybe_auto_tz(gps)
-    return {
-        'system': system_info(),
+    res = {
         'chrony': chrony_tracking(),
         'sources': chrony_sources(),
         'gps': gps,
@@ -644,6 +650,9 @@ def status():
         'clients': ap_clients(),
         'services': services(),
     }
+    # 时间戳放在所有数据采集之后，尽量贴近响应发出的时刻
+    res['system'] = system_info()
+    return res
 
 
 def parse_ap_conf():
