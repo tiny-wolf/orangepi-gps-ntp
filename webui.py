@@ -303,46 +303,54 @@ def chrony_sources():
     return rows
 
 
-def gps_info():
+def _gps_fetch():
     info = {'gpsd': False, 'fix': False}
     tpv = sky = None
     try:
         s = socket.create_connection(('127.0.0.1', 2947), timeout=1.0)
         s.sendall(b'?WATCH={"enable":true,"json":true};\n?POLL;\n')
-        s.settimeout(0.4)
+        s.settimeout(0.2)
         buf = b''
         t0 = time.time()
-        while time.time() - t0 < 1.1:
+
+        def better(cur, cand):
+            if cand is None:
+                return cur
+            if cur is None:
+                return cand
+            return cand if len(cand.get('satellites') or []) >= len(cur.get('satellites') or []) else cur
+
+        while time.time() - t0 < 0.9:
             try:
                 chunk = s.recv(65536)
             except socket.timeout:
+                chunk = b''
+            if chunk:
+                buf += chunk
+            lines = buf.split(b'\n')
+            buf = lines.pop()
+            for raw in lines:
+                try:
+                    j = json.loads(raw.decode('utf-8', 'ignore'))
+                except ValueError:
+                    continue
+                c = j.get('class')
+                if c == 'POLL':
+                    if j.get('tpv'):
+                        tpv = j['tpv'][-1]
+                    if j.get('sky'):
+                        sky = better(sky, j['sky'][-1])
+                elif c == 'TPV':
+                    tpv = j
+                elif c == 'SKY':
+                    sky = better(sky, j)
+            if tpv is not None and sky and (sky.get('satellites') or []):
                 break
-            if not chunk:
-                break
-            buf += chunk
         s.close()
         info['gpsd'] = True
     except Exception as e:
         info['error'] = str(e)
         return info
-    for line in buf.decode('utf-8', 'ignore').splitlines():
-        try:
-            j = json.loads(line)
-        except ValueError:
-            continue
-        c = j.get('class')
-        if c == 'POLL':
-            if j.get('tpv'):
-                tpv = j['tpv'][-1]
-            if j.get('sky'):
-                cand = j['sky'][-1]
-                if sky is None or len(cand.get('satellites') or []) >= len(sky.get('satellites') or []):
-                    sky = cand
-        elif c == 'TPV':
-            tpv = j
-        elif c == 'SKY':
-            if sky is None or len(j.get('satellites') or []) >= len(sky.get('satellites') or []):
-                sky = j
     if sky:
         sats = sky.get('satellites') or []
         info['sats'] = [{
@@ -365,6 +373,31 @@ def gps_info():
         info['place'] = geo_place(info.get('lat'), info.get('lon')) if info['fix'] else ''
     return info
 
+
+_GPS_CACHE = {'info': {'gpsd': False, 'fix': False}, 'ts': 0.0}
+_GPS_LOCK = threading.Lock()
+_GPS_THREAD_STARTED = [False]
+
+
+def _gps_worker():
+    while True:
+        try:
+            info = _gps_fetch()
+            with _GPS_LOCK:
+                _GPS_CACHE['info'] = info
+                _GPS_CACHE['ts'] = time.time()
+        except Exception:
+            pass
+        time.sleep(0.05)
+
+
+def gps_info():
+    if not _GPS_THREAD_STARTED[0]:
+        _GPS_THREAD_STARTED[0] = True
+        threading.Thread(target=_gps_worker, daemon=True).start()
+        time.sleep(0.3)
+    with _GPS_LOCK:
+        return dict(_GPS_CACHE['info'])
 
 def pps_info():
     a = read_file('/sys/class/pps/pps0/assert')

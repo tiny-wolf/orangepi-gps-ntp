@@ -188,7 +188,7 @@ footer{text-align:center;color:#5c6a78;font-size:11px;padding:8px 0 16px}
     <div class="msg" id="msg"></div>
   </section>
 </div>
-<footer>OrangePi Zero 3 · GPS + PPS 授时 · 页面每 2 秒自动刷新</footer>
+<footer>OrangePi Zero 3 · GPS + PPS 授时 · 页面每秒自动刷新</footer>
 </div>
 
 <script>
@@ -510,7 +510,10 @@ function applyApInfo(info){
   }
 }
 
+let _apBusy = false;
 async function refreshAp(){
+  if (_apBusy) return;
+  _apBusy = true;
   try {
     const r = await fetch('/api/ap', {cache: 'no-store'});
     if (!r.ok) return;
@@ -525,7 +528,10 @@ async function refreshAp(){
       }
     }
     apChannels = info.channels || apChannels;
-  } catch (e) {}
+  } catch (e) {
+  } finally {
+    _apBusy = false;
+  }
 }
 
 $('f-band').addEventListener('change', () => {
@@ -640,21 +646,26 @@ async function act(name){
   refresh();
 }
 
+let _refBusy = false;
 async function refresh(){
+  if (_refBusy) return;
+  _refBusy = true;
   try {
     const r = await fetch('/api/status', {cache: 'no-store'});
     if (!r.ok) throw new Error('HTTP ' + r.status);
     render(await r.json());
   } catch (e) {
     $('subl').textContent = '获取状态失败: ' + e.message;
+  } finally {
+    _refBusy = false;
   }
 }
 
 loadZones();
 refreshAp();
 refresh();
-setInterval(refresh, 2000);
-setInterval(refreshAp, 5000);
+setInterval(refresh, 1000);
+setInterval(refreshAp, 1000);
 </script>
 </body>
 </html>
