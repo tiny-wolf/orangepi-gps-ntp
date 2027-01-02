@@ -166,23 +166,6 @@ docs/                          README 截图
 
 个人项目，可自由使用与修改。
 
-## 可靠性加固（建议清单）
-
-已配置：
-- `/etc/chrony/sources.d/domestic.sources` 增加国内 NTP 源（ntp.aliyun.com / ntp.tencent.com / cn.pool.ntp.org），GPS 失锁时回退质量更好（实测回退至腾讯 NTP，延迟 <50ms）
-- gpsd / chrony 服务 `Restart=always`（drop-in），进程异常自动拉起
-- 开机先从 DS3231（`/dev/rtc1`）恢复系统时间（`ds3231-load-time.service`，在 chrony 之前执行），断电重启后时间不跳变
-- `rtc1-sync.timer` 每小时把系统时间写入 DS3231；chrony `rtcsync` 同步内部 RTC
-
-建议加强：
-1. **天线位置（最关键）**：当前室内信号边缘，实测会周期性地掉锁（掉锁后 PPS 停跳、chrony 自动回退互联网 NTP）。换**有源天线**并放到窗外/阳台/屋顶，目标长期 ≥ 6~8 颗星参与定位、PPS 不断流。
-2. **供电**：稳定 5V/2A 以上电源 + 短粗线，最好加 UPS / 移动电源供电，避免掉电重启。
-3. **DS3231 电池**：确认模块上已装 CR2032（掉电时维持 RTC 走时）。
-4. **存储**：使用品牌 SD 卡，定期 `dd` 备份镜像；可考虑 overlayfs 只读根分区减少 SD 写入。
-5. **驱动假死兜底**：WiFi 驱动偶发假死（AP-ENABLED 但无信号）只能重启恢复，可加每周定时 `reboot`（如周日 04:00）。
-6. **客户端冗余**：客户端 NTP 列表同时填 `192.168.50.182` 与一个公共 NTP，避免单点。
-7. **监控**：页面/chorny tracking 定期查看；可加 PPS 断流告警（停跳超过 N 秒时通知）。
-
 ## Web 终端（xterm.js + WebSocket PTY）
 
 - 登录页可**选择「登录 Web 管理」或「登录终端」**（同一套账户密码）；登录后也可在顶部「状态监控 / 终端」标签间切换
