@@ -1,0 +1,2 @@
+# DS3231(rtc1) 优先成为 /dev/rtc，使 hwclock / timedatectl / chrony rtcsync 使用带电池的硬件时钟
+SUBSYSTEM=="rtc", KERNEL=="rtc1", ATTR{name}=="rtc-ds1307*", SYMLINK+="rtc", OPTIONS+="link_priority=100"

@@ -28,11 +28,14 @@ os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(BASE, 'static')
+VERSION = '1.1.0'
 AP_CONF = '/etc/create_ap.conf'
 TZ_MODE_FILE = os.path.join(BASE, 'tz_mode')
 TZ_CACHE_FILE = os.path.join(BASE, 'tz_cache.json')
 GEO_CACHE_FILE = os.path.join(BASE, 'geo_cache.json')
 NTP_SOURCE_FILE = os.path.join(BASE, 'ntp_sources.json')
+TIME_SOURCE_FILE = os.path.join(BASE, 'time_source.json')
+REFCLOCK_CONF = '/etc/chrony/conf.d/ntpbox-refclocks.conf'
 WIFI_RESET_FILE = os.path.join(BASE, 'wifi_reset.json')
 WIFI_TIMER_FILE = '/etc/systemd/system/wifi-restart.timer'
 SOURCES_DIR = '/etc/chrony/sources.d'
@@ -375,6 +378,7 @@ def system_info():
     return {
         'hostname': socket.gethostname(),
         'kernel': f'{k.release} {k.machine}',
+        'version': VERSION,
         'uptime_s': uptime,
         'now_unix_ms': now_ms,
         'tz_offset_sec': tz_offset_sec,
@@ -1012,6 +1016,10 @@ def ap_info():
         lease = int(conf.get('DHCP_LEASE', '24h').rstrip('h'))
     except ValueError:
         lease = 24
+    try:
+        netmask = int(conf.get('NETMASK', 24))
+    except ValueError:
+        netmask = 24
     return {
         'config': {
             'ssid': conf.get('SSID', 'OrangePi-NTP'),
@@ -1022,14 +1030,94 @@ def ap_info():
             'dhcp_start': conf.get('DHCP_RANGE_START') or prefix + '.10',
             'dhcp_end': conf.get('DHCP_RANGE_END') or prefix + '.250',
             'lease_h': lease,
+            'netmask': netmask,
         },
         'channels': chans,
         'runtime': ap_runtime(),
     }
 
 
-def _same24(a, b):
-    return a.split('.')[:3] == b.split('.')[:3]
+TIME_SOURCE_MODES = [
+    ('auto', '自动（按精度选最准的，默认）'),
+    ('pps', 'GPS PPS 秒脉冲（强制）'),
+    ('nmea', 'GPS 串口时间 NMEA（强制，精度约 0.1 秒）'),
+    ('network', '网络 NTP 服务器（强制，需联网）'),
+]
+TIME_SOURCE_IDS = [m for m, _ in TIME_SOURCE_MODES]
+
+
+def _load_time_source():
+    try:
+        st = json.loads(read_file(TIME_SOURCE_FILE, '{}') or '{}')
+        mode = st.get('mode', 'auto')
+    except ValueError:
+        mode = 'auto'
+    return mode if mode in TIME_SOURCE_IDS else 'auto'
+
+
+def _apply_time_source(mode):
+    # auto：全部源可选，chrony 按精度自动选最准的（PPS 用 prefer 作平局优先）；
+    # pps/nmea/network：强制只用指定源（其余加 noselect 屏蔽）
+    nmea_sel = mode in ('auto', 'nmea')
+    pps_sel = mode in ('auto', 'pps')
+    lines = ['# managed by ntpbox web ui (优先时间源)',
+             'refclock SHM 0 offset 0.212 delay 0.2 refid NMEA' + ('' if nmea_sel else ' noselect'),
+             'refclock PPS /dev/pps0 refid PPS' + (' prefer' if pps_sel else '') + ' lock NMEA' + ('' if pps_sel else ' noselect')]
+    try:
+        os.makedirs(os.path.dirname(REFCLOCK_CONF), exist_ok=True)
+        tmp = REFCLOCK_CONF + '.new'
+        with open(tmp, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        os.replace(tmp, REFCLOCK_CONF)
+    except OSError as e:
+        return str(e)
+    run(['systemctl', 'restart', 'chrony'], timeout=15)
+    return None
+
+
+def time_source_info():
+    mode = _load_time_source()
+    return {'mode': mode,
+            'modes': [{'id': m, 'label': l} for m, l in TIME_SOURCE_MODES],
+            'sources': chrony_sources()}
+
+
+def set_time_source(req):
+    mode = str(req.get('mode', ''))
+    if mode not in TIME_SOURCE_IDS:
+        return {'ok': False, 'error': '未知时间源'}
+    try:
+        tmp = TIME_SOURCE_FILE + '.new'
+        with open(tmp, 'w') as f:
+            json.dump({'mode': mode}, f)
+        os.replace(tmp, TIME_SOURCE_FILE)
+    except OSError as e:
+        return {'ok': False, 'error': str(e)}
+    err = _apply_time_source(mode)
+    if err:
+        return {'ok': False, 'error': '写入 chrony 配置失败：' + err}
+    label = dict(TIME_SOURCE_MODES)[mode]
+    return {'ok': True, 'mode': mode,
+            'message': f'已切换优先时间源：{label}（校准服务已重启，约 1 分钟内重新锁定）'}
+
+
+def sync_chrony_allow(gw, prefix=24):
+    try:
+        net = str(ipaddress.IPv4Network(f'{gw}/{prefix}', strict=False))
+    except ValueError:
+        return
+    conf = '/etc/chrony/chrony.conf'
+    text = read_file(conf)
+    if not text:
+        return
+    lines = [l for l in text.splitlines() if not l.strip().startswith('allow ')]
+    lines.append('allow ' + net)
+    try:
+        with open(conf, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+    except OSError:
+        return
+    run(['chronyc', 'allow', net])
 
 
 def save_ap_settings(p):
@@ -1054,20 +1142,29 @@ def save_ap_settings(p):
     dstart = str(p.get('dhcp_start', '')).strip()
     dend = str(p.get('dhcp_end', '')).strip()
     try:
+        netmask = int(p.get('netmask', 24))
+    except (TypeError, ValueError):
+        netmask = -1
+    if not 16 <= netmask <= 30:
+        errs.append('子网掩码需在 /16 ~ /30 之间')
+    try:
         ip_gw = ipaddress.IPv4Address(gw)
         ip_s = ipaddress.IPv4Address(dstart)
         ip_e = ipaddress.IPv4Address(dend)
     except ValueError:
         errs.append('IP 地址格式不正确')
     else:
-        if gw.split('.')[-1] in ('0', '255') or dstart.split('.')[-1] in ('0', '255') or dend.split('.')[-1] in ('0', '255'):
-            errs.append('IP 地址不能以 .0 或 .255 结尾')
-        if not (_same24(gw, dstart) and _same24(gw, dend)):
-            errs.append('网关 IP、DHCP 起始/结束 IP 必须在同一个 /24 网段')
-        if int(ip_s) > int(ip_e):
-            errs.append('DHCP 起始 IP 不能大于结束 IP')
-        if ip_s <= ip_gw <= ip_e:
-            errs.append('网关 IP 不能在 DHCP 分配范围内')
+        if 16 <= netmask <= 30:
+            net = ipaddress.IPv4Network(f'{gw}/{netmask}', strict=False)
+            for ip_, label in ((ip_gw, '网关 IP'), (ip_s, 'DHCP 起始 IP'), (ip_e, 'DHCP 结束 IP')):
+                if ip_ not in net:
+                    errs.append(f'{label} 不在 {net} 网段内')
+                elif ip_ in (net.network_address, net.broadcast_address):
+                    errs.append(f'{label} 不能是网络地址或广播地址')
+            if int(ip_s) > int(ip_e):
+                errs.append('DHCP 起始 IP 不能大于结束 IP')
+            if ip_s <= ip_gw <= ip_e:
+                errs.append('网关 IP 不能在 DHCP 分配范围内')
     try:
         lease = int(p.get('lease_h', 24))
     except (TypeError, ValueError):
@@ -1077,6 +1174,11 @@ def save_ap_settings(p):
     if errs:
         return {'ok': False, 'error': '；'.join(errs)}
     old_conf = parse_ap_conf()
+    try:
+        with open(AP_CONF) as f:
+            old_text = f.read()
+    except OSError:
+        old_text = ''
     wifi_if = old_conf.get('WIFI_IFACE', 'wlan0')
     inet_if = old_conf.get('INTERNET_IFACE', 'eth0')
     ht = 1 if band == '5' else 0
@@ -1114,12 +1216,13 @@ def save_ap_settings(p):
         f'DHCP_RANGE_START={dstart}',
         f'DHCP_RANGE_END={dend}',
         f'DHCP_LEASE={lease}h',
+        f'NETMASK={netmask}',
     ]
     tmp = AP_CONF + '.new'
     with open(tmp, 'w') as f:
         f.write('\n'.join(seclines) + '\n')
     os.replace(tmp, AP_CONF)
-    run(['systemctl', 'restart', 'create_ap'])
+    run(['systemctl', 'restart', 'create_ap'], timeout=15)
     ok = False
     for _ in range(18):
         time.sleep(1)
@@ -1128,9 +1231,17 @@ def save_ap_settings(p):
             ok = True
             break
     if ok:
-        return {'ok': True, 'message': f'已应用：SSID {ssid} · {band}GHz 信道 {channel} · 网关 {gw} · DHCP {dstart}~{dend}（租期 {lease} 小时）'}
+        sync_chrony_allow(gw, netmask)
+        return {'ok': True, 'message': f'已应用：SSID {ssid} · {band}GHz 信道 {channel} · 网关 {gw}/{netmask} · DHCP {dstart}~{dend}（租期 {lease} 小时）'}
+    if old_text:
+        try:
+            with open(AP_CONF, 'w') as f:
+                f.write(old_text)
+        except OSError:
+            pass
+        run(['systemctl', 'restart', 'create_ap'], timeout=15)
     log = run(['journalctl', '-u', 'create_ap', '-o', 'cat', '-n', '8', '--no-pager'])[1]
-    return {'ok': False, 'error': '热点启动失败（已尝试 18 秒）', 'log': log[-500:]}
+    return {'ok': False, 'error': '热点启动失败（已尝试 18 秒，已恢复原配置）', 'log': log[-500:]}
 
 
 ACTIONS = {
@@ -1385,6 +1496,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(ap_info())
             elif self.path.startswith('/api/ntp_sources'):
                 self._json(ntp_sources_info())
+            elif self.path.startswith('/api/time_source'):
+                self._json(time_source_info())
             elif self.path.startswith('/api/wifi_reset'):
                 self._json(wifi_reset_info())
             else:
@@ -1449,6 +1562,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/ntp_select'):
             self._json(ntp_select(req))
+            return
+        if self.path.startswith('/api/time_source'):
+            self._json(set_time_source(req))
             return
         if self.path.startswith('/api/wifi_reset'):
             self._json(save_wifi_reset(bool(req.get('enabled')), str(req.get('time', ''))))

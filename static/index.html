@@ -322,6 +322,18 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
     <div class="rows" id="ntp-rows"></div>
     <div class="hint" id="ntp-hint"></div>
     <details>
+      <summary>优先时间源</summary>
+      <div class="rows" style="margin-top:8px">
+        <div class="k">当前优先源</div>
+        <div class="v" id="ts-now">--</div>
+        <div class="k">切换为</div>
+        <div class="v"><select id="ts-mode"></select></div>
+      </div>
+      <div class="btnrow" style="margin-top:8px"><button type="button" id="ts-save">应用优先时间源</button></div>
+      <div class="msg" id="ts-msg"></div>
+      <div class="hint">「自动」（默认）按精度自动选最准的时间源：GPS PPS 秒脉冲（微秒级）＞ GPS 串口 NMEA（约 0.1 秒）＞ 网络 NTP（毫秒级），PPS 失效时自动回退下一级、恢复后自动切回；「强制」选项会屏蔽其他时间源、只使用选中的那个。切换会重启校准服务，约 1 分钟内重新锁定（页面上的锁定状态会短暂显示"正在同步"）。</div>
+    </details>
+    <details>
       <summary>查看高级数据（原始来源列表）</summary>
       <div class="tablewrap">
         <table>
@@ -369,6 +381,15 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
         <label class="field">网关 IP
           <input id="f-gw" placeholder="192.168.12.1">
         </label>
+        <label class="field">子网掩码
+          <select id="f-mask">
+            <option value="24">255.255.255.0 (/24)</option>
+            <option value="23">255.255.254.0 (/23)</option>
+            <option value="22">255.255.252.0 (/22)</option>
+            <option value="20">255.255.240.0 (/20)</option>
+            <option value="16">255.255.0.0 (/16)</option>
+          </select>
+        </label>
         <label class="field">DHCP 起始 IP
           <input id="f-ds" placeholder="192.168.12.10">
         </label>
@@ -385,7 +406,7 @@ footer{text-align:center;color:#566476;font-size:11.5px;padding:14px 0 6px;lette
           </div>
         </div>
       </form>
-      <div class="hint">单射频芯片同一时间只能开一个频段的热点；切换频段/信道会重启热点几秒。子网掩码固定 255.255.255.0。</div>
+      <div class="hint">单射频芯片同一时间只能开一个频段的热点；切换频段/信道会重启热点几秒。网关、DHCP 起止 IP 与子网掩码可自由组合（任意网段，/16~/24）；改网关 IP 后管理地址随之变化。</div>
       <div class="msg" id="apmsg"></div>
     </details>
     <details>
@@ -619,7 +640,7 @@ function render(d, t0, t1){
   }
   tickClock();
   $('clocktz').textContent = [sys.tz_abbr, sys.tz_offset, sys.tz_mode === 'auto' ? '自动时区' : ''].filter(Boolean).join(' · ');
-  $('subl').textContent = `本地日期 ${(sys.now_local || '--').slice(0, 10)} · UTC ${(sys.now_utc || '--').slice(11, 19)} · 时区 ${sys.tz || '--'} · 已运行 ${fmtUptime(sys.uptime_s)}`;
+  $('subl').textContent = `本地日期 ${(sys.now_local || '--').slice(0, 10)} · UTC ${(sys.now_utc || '--').slice(11, 19)} · 时区 ${sys.tz || '--'} · 已运行 ${fmtUptime(sys.uptime_s)}` + (sys.version ? ` · v${sys.version}` : '');
 
   let p = [];
   if (refIsPps) p.push(pill('授时：GPS 秒脉冲已锁定', 'ok'));
@@ -796,6 +817,7 @@ function renderApStatus(rt, c){
       row('热点名称', esc(rt.ssid || c.ssid || '--')),
       row('频段/信道', esc([bandTxt, chTxt].filter(Boolean).join(' · ') || '--')),
       row('管理地址', ip ? `<b>http://${esc(ip)}</b>` : '--'),
+      row('子网掩码', c.netmask ? '/' + esc(c.netmask) : '--'),
       row('DHCP 范围', `${esc(c.dhcp_start || '--')} ~ ${esc(c.dhcp_end || '--')}（租期 ${esc(c.lease_h || '--')} 小时）`),
       row('已连接设备', `${esc((rt.clients || []).length)} 台`),
     ].join('');
@@ -815,6 +837,9 @@ function applyApInfo(info){
   $('f-band').value = c.band || '2.4';
   fillChannels($('f-band').value, c.channel);
   $('f-gw').value = c.gateway || '';
+  const mk = String(c.netmask || 24);
+  if (![...$('f-mask').options].some(o => o.value === mk)) $('f-mask').insertAdjacentHTML('beforeend', `<option value="${mk}">/${mk}</option>`);
+  $('f-mask').value = mk;
   $('f-ds').value = c.dhcp_start || '';
   $('f-de').value = c.dhcp_end || '';
   $('f-lease').value = c.lease_h || 24;
@@ -851,7 +876,7 @@ $('f-band').addEventListener('change', () => {
   }
   $('ap-note').textContent = '切换频段/信道会重启热点几秒';
 });
-['f-ssid','f-pass','f-channel','f-gw','f-ds','f-de','f-lease'].forEach(id =>
+['f-ssid','f-pass','f-channel','f-gw','f-mask','f-ds','f-de','f-lease'].forEach(id =>
   $(id).addEventListener('input', () => { apDirty = true; }));
 
 $('apform').addEventListener('submit', async ev => {
@@ -866,6 +891,7 @@ $('apform').addEventListener('submit', async ev => {
     band: $('f-band').value,
     channel: $('f-channel').value,
     gateway: $('f-gw').value.trim(),
+    netmask: $('f-mask').value,
     dhcp_start: $('f-ds').value.trim(),
     dhcp_end: $('f-de').value.trim(),
     lease_h: $('f-lease').value,
@@ -1010,6 +1036,37 @@ $('wr-save').addEventListener('click', async () => {
   }
 });
 
+/* ---------- 优先时间源 ---------- */
+let tsBusy = false;
+function updateTsNow(mode, modes){
+  const m = (modes || []).find(x => x.id === mode);
+  $('ts-now').textContent = m ? m.label : (mode || '--');
+}
+async function loadTimeSource(){
+  try {
+    const r = await fetch('/api/time_source', {cache: 'no-store'});
+    if (!r.ok) return;
+    const d = await r.json();
+    $('ts-mode').innerHTML = (d.modes || []).map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+    $('ts-mode').value = d.mode || 'pps';
+    updateTsNow(d.mode, d.modes);
+  } catch (e) {}
+}
+$('ts-save').addEventListener('click', async () => {
+  if (tsBusy) return;
+  tsBusy = true;
+  $('ts-save').disabled = true;
+  $('ts-msg').className = 'msg'; $('ts-msg').textContent = '正在切换并重启校准服务…';
+  try {
+    const r = await fetch('/api/time_source', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({mode: $('ts-mode').value})});
+    if (r.status === 401) { showLogin('登录已过期，请重新登录'); tsBusy = false; $('ts-save').disabled = false; return; }
+    const d = await r.json();
+    if (d.ok) { $('ts-msg').className = 'msg ok'; $('ts-msg').textContent = '✔ ' + (d.message || '已切换'); loadTimeSource(); }
+    else { $('ts-msg').className = 'msg bad'; $('ts-msg').textContent = '✘ ' + (d.error || '切换失败'); }
+  } catch (e) { $('ts-msg').className = 'msg bad'; $('ts-msg').textContent = '✘ ' + e.message; }
+  tsBusy = false; $('ts-save').disabled = false;
+});
+
 /* ---------- 网络 NTP 源 ---------- */
 let ntpState = null, ntpSel = [], ntpEditing = false, ntpBusy = false;
 function renderNtp(d){
@@ -1128,6 +1185,7 @@ function startApp(){
   refreshAp();
   refresh();
   loadNtpSources();
+  loadTimeSource();
   loadWifiReset();
   setInterval(refresh, 1000);
   setInterval(refreshAp, 1000);

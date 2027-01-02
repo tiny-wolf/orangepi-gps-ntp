@@ -2,16 +2,19 @@
 
 基于 OrangePi Zero 3（Allwinner H618）的 GPS 授时 NTP 服务器方案。通过 ATGM336H GNSS 模块的串口 NMEA 报文与 1PPS 秒脉冲，经 `gpsd` 接入 `chrony`，以 PPS 硬件时钟源锁定本机时间（Stratum 1，微秒级精度），并通过标准 NTP 协议向局域网提供时间服务。配套 Web 管理面板与 WiFi 热点（create_ap），支持浏览器完成全部配置与状态监控。
 
+**当前版本：v1.1.0**（更新记录见 [CHANGELOG.md](CHANGELOG.md)）
+
 ## 功能特性
 
 - **GPS 高精度授时**：ATGM336H（UART + PPS）→ gpsd → chrony，`refclock PPS` 直接锁定，Stratum 1，实测系统时间误差约 ±2~3 µs
-- **NTP 服务端**：chrony 监听 UDP 123，按网段授权（默认 `allow 192.168.50.0/24`），保留互联网 NTP 作为 GPS 未锁定时的备用时间源
+- **NTP 服务端**：chrony 监听 UDP 123，按网段授权（默认 `allow 192.168.12.0/24`，与热点网关自动同步），保留互联网 NTP 作为 GPS 未锁定时的备用时间源
 - **本地时间源**：DS3231 RTC（I²C 0x68，`/dev/rtc1`，每小时与系统时钟同步）与 SHT30 温湿度传感器（0x44），可选 INA226 电源监测（0x40/0x41）
 - **Web 管理面板**（Python 标准库实现，无第三方依赖，监听 80 端口）：
   - 登录认证（默认 `admin / admin`），支持"记住密码"、退出登录、在线修改用户名与密码
   - 时间校准状态（GPS PPS 锁定状态、时间偏差、频率偏差、原始时间源列表）
   - GPS 定位（经纬度、海拔、速度、定位时间、卫星分组明细、PPS 状态、中文位置描述）
-  - WiFi 热点设置（SSID / 密码 / 频段 2.4G·5G / 信道 / 网关 IP / DHCP 范围 / 租期），已连接设备列表
+  - 时间源优先级（优先时间源下拉切换：自动 / GPS PPS / GPS NMEA / 网络 NTP；切换后自动重启校准服务）
+  - WiFi 热点设置（SSID / 密码 / 频段 2.4G·5G / 信道 / 网关 IP / 子网掩码 / DHCP 范围 / 租期），已连接设备列表
   - 时区设置（手动选择或"自动（根据 GPS 定位）"）
   - 硬件监控（SHT30 温湿度、DS3231 温度、CPU/GPU/VE/DDR 温度）
   - 维护操作（系统时间写入 RTC、重启 gpsd / chrony / WiFi 热点）
@@ -82,13 +85,27 @@ sudo bash scripts/install.sh [串口设备=/dev/ttyS1] [i2c总线号=1] [SSID=Or
 
 ### 关键配置
 
-`/etc/chrony/chrony.conf` 追加：
+`/etc/chrony/conf.d/ntpbox-refclocks.conf`（Web 面板「优先时间源」管理，默认「自动」模式）：
 
 ```
-refclock SHM 0 offset 0.5 delay 0.2 refid NMEA noselect
-refclock PPS /dev/pps0 refid PPS prefer
-allow 192.168.50.0/24
+refclock SHM 0 offset 0.212 delay 0.2 refid NMEA
+refclock PPS /dev/pps0 refid PPS prefer lock NMEA
 ```
+
+`/etc/chrony/chrony.conf` 还需：`allow 192.168.12.0/24`（与热点网段一致，Web 面板改网关时自动同步）并把 `makestep 1 3` 改为 `makestep 10 -1`。
+
+- **优先时间源**（Web 面板可切换）：
+  - `auto`（默认）：所有来源都参与，**按精度自动选最准的**——GPS PPS 秒脉冲（微秒级，`prefer` 作平局优先）> GPS NMEA（约 0.1 秒）> 网络 NTP（毫秒级）；PPS 失效自动回退下一级，恢复后自动切回
+  - `pps`：强制 PPS（NMEA 加 `noselect`），微秒级；PPS 失效时回退网络 NTP
+  - `nmea`：强制 NMEA（PPS 改 `noselect`），精度约 ±0.1 秒（`offset 0.212` 为实测校准值，使 NMEA 偏差≈0，原 0.5 时约 -300ms）
+  - `network`：两个 refclock 均 `noselect`，只用网络 NTP（需联网）
+  - 切换时会重写该文件并重启 chronyd（约 1 分钟内重新锁定）
+- `lock NMEA`：PPS 脉冲在系统尚未同步时会被 chrony 丢弃（reach 永远为 0），必须 `lock` 到 NMEA 源才可用
+- `allow` 需与热点网段一致（Web 面板修改网关 IP 时会自动同步，支持 /16~/24 网段）
+- `makestep 10 -1`：允许任何时刻对 >10s 的偏差直接步进（默认仅启动期前 3 次）
+- `gps-time-sync.timer`（每分钟）：用 gpsd 的 GPS 时间兜底，偏差 >5s 时直接步进系统时钟并写入 DS3231（chrony 对 refclock 样本有 age 限制，时钟错得离谱时无法自愈）
+- I2C 总线号自动探测（`ntpbox-i2c-init.sh`）：内核/设备树变化后排针 I2C 的总线号会漂移（如 i2c-1↔i2c-2，HDMI DDC 也会占用 i2c 编号），写死总线号会导致 DS3231 失效
+- udev 规则 `60-rtc-ds3231.rules`：让 `/dev/rtc` 默认指向 DS3231（rtc1），`hwclock`/`timedatectl`/chrony `rtcsync` 均使用带电池的硬件时钟
 
 `/etc/default/gpsd`：
 
@@ -107,6 +124,8 @@ GPSD_OPTIONS="-n -p"
 - "维护操作"卡片可修改登录账户/密码（需验证当前密码，修改后所有旧会话失效）
 - 时区支持手动选择或"自动（根据 GPS 定位）"，自动模式下定位跨时区时自动更新
 - 热点设置保存后自动重启 create_ap，网关 IP 变更后管理地址随之变更
+- 热点网段可自定义：网关 IP + 子网掩码（/16~/24）+ DHCP 起止 IP 自由组合，chrony `allow` 与 NAT 规则自动跟随；保存失败会自动回滚原配置（不会丢热点）
+- 「时间校准 → 优先时间源」可在 自动 / GPS PPS / GPS NMEA / 网络 NTP 之间切换
 - 所有 `/api/*` 接口（除登录/登出/me）未认证返回 401
 
 ## 时间精度实测

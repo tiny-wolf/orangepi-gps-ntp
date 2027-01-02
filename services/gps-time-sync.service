@@ -1,0 +1,7 @@
+[Unit]
+Description=Step system clock from gpsd when offset is too large
+After=gpsd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/ntpbox-gps-time-sync.py
